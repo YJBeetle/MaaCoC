@@ -8,6 +8,7 @@ const STRATEGIES: Strategy[] = ["spells-first", "units-first", "left-spread", "a
 const NAMES: Record<string, string[]> = {
   e: ["SuperBarbarian", "SuperArcher", "SuperGiant", "SneakyGoblin", "SuperWallBreaker", "RocketBalloon", "SuperWizard", "SuperDragon", "InfernoDragon", "SuperMiner", "SuperYeti", "SuperMinion", "SuperHogRider", "SuperValkyrie", "SuperWitch", "IceHound", "SuperBowler"],
   s: ["SpellLightning", "SpellHealing", "SpellRage", "SpellJump", "SpellFreeze", "SpellClone", "SpellInvisibility", "SpellRecall", "SpellRevive", "SpellPoison", "SpellEarthquake", "SpellSpeed", "SpellSkeleton", "SpellBat", "SpellTotem", "SpellOvergrowth", "SpellIceBlock", "SpellAngry", "SpellHeroic"],
+  q: ["BarchSquad"],
   v: ["WallWrecker", "BattleBlimp", "StoneSlammer", "SiegeBarracks", "LogLauncher", "FlameFlinger", "BattleDrill", "TroopLauncher", "SkyWagon"],
 };
 
@@ -15,7 +16,7 @@ function cardCode(id: string): string {
   const [group, name] = id.split("/");
   const number = /^(\d+)_/.exec(name || "");
   if (group === "Unit" && number) return "u" + Number(number[1]).toString(36);
-  const kind = group === "Unit" ? "e" : group === "Spell" ? "s" : group === "Siege" ? "v" : "";
+  const kind = group === "Unit" ? "e" : group === "Spell" ? "s" : group === "Siege" ? "v" : group === "Squad" ? "q" : "";
   const index = NAMES[kind]?.indexOf(name) ?? -1;
   if (index < 0) throw new Error("卡牌尚未分配分享编号");
   return kind + index.toString(36);
@@ -50,7 +51,7 @@ export function decodeArmy(code: string, cards: ArmyCard[]): { army: ArmyPlan; s
   const seen = new Set<string>();
   const groups: Record<string, number> = {};
   const entries = parts[1].split(",").map(token => {
-    if (!/^[uesv][0-9a-z]+\.[0-9a-z]+$/.test(token)) throw new Error("卡牌格式无效");
+    if (!/^[uesvq][0-9a-z]+\.[0-9a-z]+$/.test(token)) throw new Error("卡牌格式无效");
     const [key, amount] = token.split(".");
     const card = cards.find(c => cardCode(c.id) === key);
     const count = parseInt(amount, 36);
@@ -63,7 +64,7 @@ export function decodeArmy(code: string, cards: ArmyCard[]): { army: ArmyPlan; s
   const [flags, rawSteps, extra] = parts[2].split(";");
   if (!/^[0-3]$/.test(flags) || rawSteps === undefined || extra !== undefined) throw new Error("战术格式无效");
   const steps = rawSteps ? rawSteps.split(",").map(token => {
-    if (!/^[uesv][0-9a-z]+(?:\.[0-9a-z]+){5}$/.test(token)) throw new Error("战术步骤格式无效");
+    if (!/^[uesvq][0-9a-z]+(?:\.[0-9a-z]+){5}$/.test(token)) throw new Error("战术步骤格式无效");
     const [key,...values] = token.split(".");
     const card = cards.find(c => cardCode(c.id) === key);
     if (!card) throw new Error("战术包含未知卡牌");

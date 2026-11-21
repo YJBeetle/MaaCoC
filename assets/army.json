@@ -766,5 +766,13 @@
     "template": "Army/Siege/SkyWagon.png",
     "currentTemplate": "Army/Siege/SkyWagon-current.png",
     "preview": "Army/Siege/SkyWagon-preview.png"
+  },
+  {
+    "id": "Squad/BarchSquad",
+    "group": "Unit",
+    "name": "Barch Squad",
+    "template": "Army/Squad/BarchSquad.png",
+    "currentTemplate": "Army/Squad/BarchSquad-current.png",
+    "preview": "Army/Squad/BarchSquad-preview.png"
   }
 ]

@@ -134,19 +134,24 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
     resource.register_custom_recognition("ArmyInspect", Box::new(FnRecognition::new(move |context, args| {
         let param: Value = serde_json::from_str(args.param).ok()?;
         let mode = param["mode"].as_str()?;
-        let confidence = if mode == "quantity" {0.65} else if matches!(mode, "init" | "used" | "empty" | "totals") { 0.8 } else { 0.9 };
-        let read = |roi| {
-            let enlarged = if matches!(mode, "quantity" | "inspect") { enlarged_crop(args.image, roi) } else { None };
+        let confidence = if mode == "quantity" {0.65} else if mode == "inspect" && param["card"]["id"].as_str().is_some_and(|id| id.starts_with("Squad/")) {0.75} else if matches!(mode, "init" | "used" | "empty" | "totals") { 0.8 } else { 0.9 };
+        let read = |roi, upscale: bool| {
+            let enlarged = upscale.then(|| enlarged_crop(args.image, roi)).flatten();
             let roi = if enlarged.is_some() { [0,0,roi[2]*4,roi[3]*4] } else { roi };
             let image = enlarged.as_ref().unwrap_or(args.image);
             let result = context.run_recognition_direct("OCR", &json!({"roi":roi,"only_rec":mode == "inspect", "threshold":confidence}).to_string(), image).ok()??;
             single_text(&result.detail, confidence).map(str::to_owned)
         };
+        let read_counter = |group| {
+            let roi = counter(group);
+            read(roi, false).and_then(|text| ratio(&text))
+                .or_else(|| read(roi, true).and_then(|text| ratio(&text)))
+        };
         let mut state = inspection.lock().ok()?;
         if mode == "init" {
             *state = Inspection { task: args.task_id, ..Default::default() };
             for group in ["Unit", "Spell", "Siege"] {
-                let (_, max) = ratio(&read(counter(group))?)?;
+                let (_, max) = read_counter(group)?;
                 if max > match group { "Unit" => 500, "Spell" => 30, _ => 5 } { return None; }
                 state.capacity.insert(group.into(), max);
             }
@@ -154,17 +159,16 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
         }
         if mode == "used" || mode == "empty" {
             let group = param["group"].as_str()?;
-            let (used, _) = ratio(&read(counter(group))?)?;
+            let (used, _) = read_counter(group)?;
             return (if mode == "used" { used > 0 } else { used == 0 }).then(|| (*args.roi, used.to_string()));
         }
         if mode == "totals" {
             if state.task != args.task_id { return None; }
             for group in ["Unit", "Spell", "Siege"] {
-                let text = read(counter(group))?;
-                let (used, _) = ratio(&text)?;
+                let (used, _) = read_counter(group)?;
                 let expected = *state.planned.get(group).unwrap_or(&0);
                 if used != expected {
-                    eprintln!("配卡容量核对失败: {group} 读取 {text}，预期 {expected}");
+                    eprintln!("配卡容量核对失败: {group} 读取 {used}，预期 {expected}");
                     return None;
                 }
             }
@@ -175,7 +179,7 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
             let plan: ArmyPlan = serde_json::from_value(param["plan"].clone()).ok()?;
             let mut totals = BTreeMap::<String, u32>::new();
             for entry in plan.entries {
-                let group = entry.id.split_once('/')?.0.to_owned();
+                let group = param["groups"][&entry.id].as_str()?.to_owned();
                 let cost = *state.costs.get(&entry.id)?;
                 let total = totals.entry(group).or_default();
                 *total = total.checked_add(cost.checked_mul(entry.count)?)?;
@@ -197,12 +201,21 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
         let bbox = result.box_rect;
         if mode == "inspect" {
             if state.task != args.task_id { return None; }
-            let cost: u32 = read(if card.group == "Siege" { [bbox.x+94,bbox.y+215,27,25] } else if card.group == "Spell" { [bbox.x+47,bbox.y+86,23,27] } else { [bbox.x+37,bbox.y+86,46,27] })?.parse().ok()?;
+            let cost_roi = if card.id.starts_with("Squad/") {
+                [bbox.x + 44, bbox.y + 88, 30, 25]
+            } else if card.group == "Siege" {
+                [bbox.x + 94, bbox.y + 215, 27, 25]
+            } else if card.group == "Spell" {
+                [bbox.x + 47, bbox.y + 86, 23, 27]
+            } else {
+                [bbox.x + 37, bbox.y + 86, 46, 27]
+            };
+            let cost: u32 = read(cost_roi, true)?.parse().ok()?;
             if cost == 0 || cost > 400 { return None; }
             eprintln!("配卡预检: {} 占用 {}", card.id, cost);
             state.costs.insert(card.id.clone(), cost);
         } else if mode == "quantity" {
-            let text = read([bbox.x,bbox.y,43,25])?;
+            let text = read([bbox.x,bbox.y,43,25], true)?;
             let count = quantity(&text)?;
             if count != param["count"].as_u64()? as u32 { return None; }
         }
@@ -217,14 +230,15 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
 /// Every search has a finite page budget. Failed checks lead to StopTask.
 pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
     plan.validate(cards)?;
+    let groups: BTreeMap<_, _> = cards.iter().map(|card| (&card.id, &card.group)).collect();
     let mut nodes = json!({
         "ArmyApply": {"next":["ArmyReload","ArmyOverview","ArmyEditFromBattle","ArmyOpenBattle"],"timeout":2000,"on_error":"ArmyFailed"},
         "ArmyOpenBattle":{"recognition":"TemplateMatch","template":"Army/UI/BattleVillage.png","roi":[20,540,200,180],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyEditFromBattle","timeout":3000,"on_error":"ArmyFailed"},
-        "ArmyEditFromBattle":{"recognition":"TemplateMatch","template":"Army/UI/EditFromBattle.png","roi":[55,620,260,100],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyOverview","timeout":3000,"on_error":"ArmyFailed"},
+        "ArmyEditFromBattle":{"recognition":"TemplateMatch","template":["Army/UI/EditFromBattle.png","Army/UI/EditFromBattleCurrent.png"],"roi":[55,620,260,100],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyOverview","timeout":3000,"on_error":"ArmyFailed"},
         "ArmyReload":{"recognition":"OCR","expected":"重新载入游戏","roi":[250,400,380,70],"action":"Click","post_delay":4000,"next":"ArmyApply"},
         "ArmyOverview":{"recognition":"TemplateMatch","template":"Army/UI/Overview.png","roi":[380,0,100,140],"threshold":0.95,"action":"Click","target":true,"target_offset":[-150,0,20,30],"post_delay":500,"next":"ArmyCapacity","timeout":2000,"on_error":"ArmyFailed"},
         "ArmyCapacity":{"recognition":"Custom","custom_recognition":"ArmyInspect","custom_recognition_param":{"mode":"init"},"timeout":0,"on_error":"ArmyFailed"},
-        "ArmyReady":{"recognition":"Custom","custom_recognition":"ArmyInspect","custom_recognition_param":{"mode":"ready","plan":plan},"timeout":0,"on_error":"ArmyFailed"},
+        "ArmyReady":{"recognition":"Custom","custom_recognition":"ArmyInspect","custom_recognition_param":{"mode":"ready","plan":plan,"groups":groups},"timeout":0,"on_error":"ArmyFailed"},
         "ArmyComplete":{"action":"StopTask","focus":"配卡完成"},
         "ArmyFailed":{"action":"StopTask","focus":"配卡失败，已停止"}
     });
@@ -237,7 +251,7 @@ pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
             let entries: Vec<_> = plan
                 .entries
                 .iter()
-                .filter(|e| e.id.starts_with(&format!("{group}/")))
+                .filter(|e| cards.iter().any(|card| card.id == e.id && card.group == group))
                 .collect();
             let prefix = format!("Army{}_{}", if inspect { "Inspect" } else { "Add" }, group);
             let point = match group {
@@ -379,7 +393,7 @@ pub fn verification_pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Resu
         for i in 0..plan
             .entries
             .iter()
-            .filter(|e| e.id.starts_with(&format!("{group}/")))
+            .filter(|e| cards.iter().any(|card| card.id == e.id && card.group == group))
             .count()
         {
             checks.push(format!("ArmyAdd_{group}Verify{i}"));
@@ -401,16 +415,16 @@ pub fn register_reader(resource: &Resource) -> crate::Result<ReadResult> {
     resource.register_custom_recognition("ArmyRead", Box::new(FnRecognition::new(move |context, args| {
         *output.lock().ok()? = None;
         let cards: Vec<ArmyCard> = serde_json::from_str(args.param).ok()?;
-        let ocr = |roi: [i32;4], enlarged: bool| {
+        let ocr = |roi: [i32;4], enlarged: bool, threshold: f64| {
             let crop = enlarged.then(|| enlarged_crop(args.image, roi)).flatten();
             let region = if crop.is_some() { [0,0,roi[2]*4,roi[3]*4] } else { roi };
-            let result = context.run_recognition_direct("OCR", &json!({"roi":region,"threshold":if enlarged {0.65} else {0.8}}).to_string(), crop.as_ref().unwrap_or(args.image)).ok()??;
-            single_text(&result.detail, if enlarged {0.65} else {0.8}).map(str::to_owned)
+            let result = context.run_recognition_direct("OCR", &json!({"roi":region,"threshold":threshold}).to_string(), crop.as_ref().unwrap_or(args.image)).ok()??;
+            single_text(&result.detail, threshold).map(str::to_owned)
         };
         let mut entries = Vec::new();
         for group in ["Unit", "Spell", "Siege"] {
-            let (used, _) = ocr(counter(group), false).and_then(|text| ratio(&text))
-                .or_else(|| ocr(counter(group), true).and_then(|text| ratio(&text)))?;
+            let (used, _) = ocr(counter(group), false, 0.8).and_then(|text| ratio(&text))
+                .or_else(|| ocr(counter(group), true, 0.65).and_then(|text| ratio(&text)))?;
             if used == 0 { continue; }
             let (x, y, stride, slots, width, region) = match group {
                 "Unit" => (562,201,98,6,92,[554,193,665,113]),
@@ -430,7 +444,7 @@ pub fn register_reader(resource: &Resource) -> crate::Result<ReadResult> {
             for slot in 0..slots {
                 let Some(mut candidates) = matches.remove(&slot) else {
                     // A quantity with no corresponding card must never be silently omitted.
-                    if ocr([x+slot*stride,y,43,25], true).and_then(|t| quantity(&t)).is_some_and(|q| q>0) {
+                    if ocr([x+slot*stride,y,43,25], true, 0.65).and_then(|t| quantity(&t)).is_some_and(|q| q>0) {
                         eprintln!("读取军队失败: {group} 第 {} 格有数量但卡牌无法确认",slot+1);
                         return None;
                     }
@@ -442,11 +456,15 @@ pub fn register_reader(resource: &Resource) -> crate::Result<ReadResult> {
                     return None;
                 }
                 let (_, card, bbox) = candidates.remove(0);
-                let count = quantity(&ocr([bbox.x,bbox.y,43,25],true)?)?;
+                // Overlapping siege slots can leave a low-confidence ×1.
+                let count = quantity(&ocr([bbox.x,bbox.y,43,25], true, if group == "Siege" { 0.60 } else { 0.65 })?)?;
                 if !(1..=400).contains(&count) || bbox.width != width { return None; }
                 entries.push(ArmyEntry { id: card.id, count });
             }
             if entries.len() == before { return None; }
+            if group == "Siege" && entries[before..].iter().map(|entry| entry.count).sum::<u32>() != used {
+                return None;
+            }
         }
         let plan = ArmyPlan { entries };
         if !plan.entries.is_empty() { plan.validate(&cards).ok()?; }
@@ -461,7 +479,7 @@ pub fn read_pipeline(cards: &[ArmyCard]) -> Value {
         "ArmyApply":{"next":["ArmyReload","ArmyOverview","ArmyEditFromBattle","ArmyOpenBattle"],"timeout":2000,"on_error":"ArmyReadNotReady"},
         "ArmyReadNotReady":{"action":"StopTask","focus":"未找到村庄或配兵界面，请回到村庄或打开配兵界面后重试；未修改部队"},
         "ArmyOpenBattle":{"recognition":"TemplateMatch","template":"Army/UI/BattleVillage.png","roi":[20,540,200,180],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyEditFromBattle","timeout":3000,"on_error":"ArmyFailed"},
-        "ArmyEditFromBattle":{"recognition":"TemplateMatch","template":"Army/UI/EditFromBattle.png","roi":[55,620,260,100],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyOverview","timeout":3000,"on_error":"ArmyFailed"},
+        "ArmyEditFromBattle":{"recognition":"TemplateMatch","template":["Army/UI/EditFromBattle.png","Army/UI/EditFromBattleCurrent.png"],"roi":[55,620,260,100],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyOverview","timeout":3000,"on_error":"ArmyFailed"},
         "ArmyReload":{"recognition":"OCR","expected":"重新载入游戏","roi":[250,400,380,70],"action":"Click","post_delay":4000,"next":"ArmyApply"},
         "ArmyOverview":{"recognition":"TemplateMatch","template":"Army/UI/Overview.png","roi":[380,0,100,140],"threshold":0.95,"action":"Click","target":true,"target_offset":[-150,0,20,30],"post_delay":500,"next":"ArmyReadCurrent","timeout":2000,"on_error":"ArmyFailed"},
         "ArmyReadCurrent":{"recognition":"Custom","custom_recognition":"ArmyRead","custom_recognition_param":cards,"next":"ArmyClose","timeout":0,"on_error":"ArmyFailed"},
@@ -474,6 +492,18 @@ pub fn read_pipeline(cards: &[ArmyCard]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn squad_uses_troop_capacity_and_slots() {
+        let cards = serde_json::from_str::<Vec<ArmyCard>>(include_str!("../../assets/army.json")).unwrap();
+        let id = "Squad/BarchSquad";
+        let plan = ArmyPlan { entries: vec![ArmyEntry { id: id.into(), count: 1 }] };
+        let nodes = pipeline(&plan, &cards).unwrap();
+        assert_eq!(nodes["ArmyReady"]["custom_recognition_param"]["groups"][id], "Unit");
+        assert_eq!(nodes["ArmyAdd_Unit_0_0"]["custom_recognition_param"]["card"]["id"], id);
+        let verification = verification_pipeline(&plan, &cards).unwrap();
+        assert_eq!(verification["ArmyReady"]["next"], "ArmyAdd_UnitVerify0");
+    }
+
     #[test]
     fn capacities_require_a_complete_ratio() {
         assert_eq!(ratio("348 / 352"), Some((348, 352)));

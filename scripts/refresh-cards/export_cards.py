@@ -424,7 +424,12 @@ def render_army_cards(sc, out):
                                 template=f"Army/{group}/{card.name}.png",
                                 currentTemplate=f"Army/{group}/{card.name}-current.png",
                                 preview=preview))
-    (out.parent.parent / "army.json").write_text(
+    catalog_path = out.parent.parent / "army.json"
+    if catalog_path.exists():
+        # Keep recognition templates captured from the game’s squad picker.
+        catalog.extend(card for card in json.loads(catalog_path.read_text(encoding="utf-8"))
+                       if card["id"].startswith("Squad/"))
+    catalog_path.write_text(
         json.dumps(catalog, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"导出 {len(catalog)} 张配兵方形卡牌 → {out}")
 

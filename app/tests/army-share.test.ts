@@ -27,3 +27,9 @@ test("分享编号与卡牌目录排序无关，校验码拒绝文本改动", ()
   assert.deepEqual(decodeArmy(code,cards),full);
   assert.throws(()=>decodeArmy(encodeArmy({...full,tactics:{...tactics,steps:[{...tactics.steps[0],y:650}]}}),cards));
 });
+
+test("小队保留战斗卡 ID，同时计入兵种栏", () => {
+  const squad = { id: "Squad/BarchSquad", group: "Unit", name: "Barch Squad", preview: "" };
+  const withSquad = { ...plan, army: { entries: [...plan.army.entries, { id: squad.id, count: 1 }] } };
+  assert.deepEqual(decodeArmy(encodeArmy(withSquad), [...cards, squad]), withSquad);
+});
