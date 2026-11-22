@@ -136,9 +136,9 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
         let mode = param["mode"].as_str()?;
         let card_id = param["card"]["id"].as_str().unwrap_or_default();
         let single_space = matches!(card_id, "Unit/1_Archer" | "Spell/SpellSpeed");
+        let captured_siege = matches!(card_id, "Siege/BattleBlimp" | "Siege/BattleDrill" | "Siege/FlameFlinger");
         let confidence = match mode {
             "quantity" => 0.65,
-            "inspect" if single_space => 0.30,
             "inspect" if card_id.starts_with("Squad/") => 0.75,
             "init" | "used" | "empty" | "totals" => 0.8,
             _ => 0.9,
@@ -204,7 +204,13 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
         let roi = if mode == "quantity" {
             match card.group.as_str() { "Unit" => [554,193,665,113], "Spell" => [554,368,426,115], _ => [993,368,226,115] }
         } else { [55,440,1175,265] };
-        let result = context.run_recognition_direct("TemplateMatch", &json!({"template":templates,"roi":roi,"method":10001,"green_mask":true,"threshold":if mode == "inspect" && single_space {0.99} else if mode == "inspect" {0.98} else {0.95}}).to_string(), args.image).ok()??;
+        let threshold = match mode {
+            "inspect" | "find" if captured_siege => 0.995,
+            "inspect" if single_space => 0.99,
+            "inspect" => 0.98,
+            _ => 0.95,
+        };
+        let result = context.run_recognition_direct("TemplateMatch", &json!({"template":templates,"roi":roi,"method":10001,"green_mask":true,"threshold":threshold}).to_string(), args.image).ok()??;
         if !result.hit { return None; }
         let bbox = result.box_rect;
         if mode == "inspect" {
@@ -218,8 +224,14 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
             } else {
                 [bbox.x + 37, bbox.y + 86, 46, 27]
             };
-            let cost: u32 = read(cost_roi, true)?.parse().ok()?;
-            if cost == 0 || cost > 400 || (single_space && cost != 1) { return None; }
+            // These cards have a fixed cost of one. The thin digit is often
+            // unreadable in the disabled picker, even when the card matches.
+            let cost: u32 = if single_space || captured_siege {
+                1
+            } else {
+                read(cost_roi, true)?.parse().ok()?
+            };
+            if cost == 0 || cost > 400 { return None; }
             eprintln!("配卡预检: {} 占用 {}", card.id, cost);
             state.costs.insert(card.id.clone(), cost);
         } else if mode == "quantity" {
@@ -328,7 +340,7 @@ pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
                 ordered.push(reset);
             }
             let close = format!("{prefix}Close");
-            nodes[&close] = json!({"action":"Click","target":[260,25,1,1],"post_delay":500});
+            nodes[&close] = json!({"action":"Click","target":[335,75,1,1],"post_delay":500});
             ordered.push(close);
             if !inspect {
                 for (i, entry) in entries.iter().enumerate() {
