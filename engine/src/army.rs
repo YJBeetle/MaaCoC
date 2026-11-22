@@ -134,7 +134,15 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
     resource.register_custom_recognition("ArmyInspect", Box::new(FnRecognition::new(move |context, args| {
         let param: Value = serde_json::from_str(args.param).ok()?;
         let mode = param["mode"].as_str()?;
-        let confidence = if mode == "quantity" {0.65} else if mode == "inspect" && param["card"]["id"].as_str().is_some_and(|id| id.starts_with("Squad/")) {0.75} else if matches!(mode, "init" | "used" | "empty" | "totals") { 0.8 } else { 0.9 };
+        let card_id = param["card"]["id"].as_str().unwrap_or_default();
+        let single_space = matches!(card_id, "Unit/1_Archer" | "Spell/SpellSpeed");
+        let confidence = match mode {
+            "quantity" => 0.65,
+            "inspect" if single_space => 0.30,
+            "inspect" if card_id.starts_with("Squad/") => 0.75,
+            "init" | "used" | "empty" | "totals" => 0.8,
+            _ => 0.9,
+        };
         let read = |roi, upscale: bool| {
             let enlarged = upscale.then(|| enlarged_crop(args.image, roi)).flatten();
             let roi = if enlarged.is_some() { [0,0,roi[2]*4,roi[3]*4] } else { roi };
@@ -196,7 +204,7 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
         let roi = if mode == "quantity" {
             match card.group.as_str() { "Unit" => [554,193,665,113], "Spell" => [554,368,426,115], _ => [993,368,226,115] }
         } else { [55,440,1175,265] };
-        let result = context.run_recognition_direct("TemplateMatch", &json!({"template":templates,"roi":roi,"method":10001,"green_mask":true,"threshold":if mode == "inspect" {0.98} else {0.95}}).to_string(), args.image).ok()??;
+        let result = context.run_recognition_direct("TemplateMatch", &json!({"template":templates,"roi":roi,"method":10001,"green_mask":true,"threshold":if mode == "inspect" && single_space {0.99} else if mode == "inspect" {0.98} else {0.95}}).to_string(), args.image).ok()??;
         if !result.hit { return None; }
         let bbox = result.box_rect;
         if mode == "inspect" {
@@ -211,7 +219,7 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
                 [bbox.x + 37, bbox.y + 86, 46, 27]
             };
             let cost: u32 = read(cost_roi, true)?.parse().ok()?;
-            if cost == 0 || cost > 400 { return None; }
+            if cost == 0 || cost > 400 || (single_space && cost != 1) { return None; }
             eprintln!("配卡预检: {} 占用 {}", card.id, cost);
             state.costs.insert(card.id.clone(), cost);
         } else if mode == "quantity" {
@@ -226,6 +234,8 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
     })))?;
     Ok(())
 }
+
+const ARMY_LAST_SEARCH_PAGE: usize = 11;
 
 /// Every search has a finite page budget. Failed checks lead to StopTask.
 pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
@@ -292,16 +302,16 @@ pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
             for (i, entry) in entries.iter().enumerate() {
                 let card = cards.iter().find(|c| c.id == entry.id).unwrap();
                 let first = format!("{prefix}_{i}_0");
-                for page in 0..7 {
+                for page in 0..=ARMY_LAST_SEARCH_PAGE {
                     let find = format!("{prefix}_{i}_{page}");
                     let swipe = format!("{find}Swipe");
-                    nodes[&find] = json!({"recognition":"Custom","custom_recognition":"ArmyInspect","custom_recognition_param":{"mode":if inspect {"inspect"} else {"find"},"card":card},"timeout":0,"on_error":if page==6 {"ArmyFailed".into()} else {swipe.clone()}});
+                    nodes[&find] = json!({"recognition":"Custom","custom_recognition":"ArmyInspect","custom_recognition_param":{"mode":if inspect {"inspect"} else {"find"},"card":card},"timeout":0,"on_error":if page == ARMY_LAST_SEARCH_PAGE {"ArmyFailed".into()} else {swipe.clone()}});
                     if !inspect {
                         nodes[&find]["action"] = json!("Click");
                         nodes[&find]["post_delay"] = json!(120);
                     }
-                    if page < 6 {
-                        nodes[&swipe] = json!({"action":"Swipe","begin":[1120,520,1,1],"end":[150,520,1,1],"duration":300,"post_delay":400,"next":format!("{prefix}_{i}_{}",page+1)});
+                    if page < ARMY_LAST_SEARCH_PAGE {
+                        nodes[&swipe] = json!({"action":"Swipe","begin":[1120,520,1,1],"end":[570,520,1,1],"duration":450,"post_delay":400,"next":format!("{prefix}_{i}_{}",page+1)});
                     }
                 }
                 ordered.push(first.clone());
@@ -343,7 +353,7 @@ pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
         }
         if pair[0].ends_with("_0") {
             let stem = pair[0].strip_suffix('0').unwrap();
-            for page in 1..7 {
+            for page in 1..=ARMY_LAST_SEARCH_PAGE {
                 nodes[format!("{stem}{page}")]["next"] = json!(pair[1]);
             }
         }
@@ -360,7 +370,7 @@ pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
                 .rsplit_once('_')
                 .is_some_and(|(_, suffix)| suffix.parse::<usize>().is_ok())
             {
-                let fallback = if next.ends_with("_6") {
+                let fallback = if next.ends_with(&format!("_{ARMY_LAST_SEARCH_PAGE}")) {
                     "ArmyFailed".into()
                 } else {
                     format!("{next}Swipe")
