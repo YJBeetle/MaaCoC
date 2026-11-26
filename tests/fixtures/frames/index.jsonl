@@ -97,3 +97,6 @@
 {"file":"0040-VillageAttackStart.png","node":"OpenBoxFirstTap","width":1280,"height":720,"label":"村庄不可误触宝箱","expected_hit":false}
 {"file":"0041-BattleEndButton.png","node":"OpenBoxFirstTap","width":1280,"height":720,"label":"战斗中不可误触宝箱","expected_hit":false}
 {"file":"0063-FindUnit-EventPekka.png","node":"FindUnit","width":1280,"height":720,"label":"活动皮卡援军卡，截图缩至 720p 卡牌尺寸并放入投放栏区域","expected_hit":true}
+{"file":"0064-ChestSnackContinue.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"新版宝箱战斗糕点奖励页继续按钮","expected_hit":true}
+{"file":"0027-BoxClaimReward.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"宝箱奖励入口不可误判为继续","expected_hit":false}
+{"file":"0043-VictoryReturnHome.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"战斗结算回营按钮不可误判为继续","expected_hit":false}
