@@ -100,3 +100,6 @@
 {"file":"0064-ChestSnackContinue.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"新版宝箱战斗糕点奖励页继续按钮","expected_hit":true}
 {"file":"0027-BoxClaimReward.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"宝箱奖励入口不可误判为继续","expected_hit":false}
 {"file":"0043-VictoryReturnHome.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"战斗结算回营按钮不可误判为继续","expected_hit":false}
+{"file":"0065-BattleResultConnectionLost.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"战斗结算上的系统断线弹窗","expected_hit":true}
+{"file":"0043-VictoryReturnHome.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"普通战斗结算不应触发重试","expected_hit":false}
+{"file":"0061-ChestSkipConfirm.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"宝箱确认框不应触发重试","expected_hit":false}

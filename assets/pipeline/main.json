@@ -15,6 +15,7 @@
     "AttackLoop": {
         "focus": "AttackLoop!",
         "next": [
+            "ConnectionLostRetry",
             "Exception",
             "AttackStart",
             "FindMatch",
@@ -290,7 +291,7 @@
 
     "WaitingEndLoop": {
         "focus": "WaitingEndLoop!",
-        "next": ["BattleSpeedUp", "WaitingEnd"],
+        "next": ["ConnectionLostRetry","BattleSpeedUp","WaitingEnd"],
         "timeout": 1000,
         "on_error": "WaitingEndLoop",
     },
@@ -320,7 +321,7 @@
     },
 
     "TryReturnHome": {
-        "next": ["ReturnHome","OpenBox","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap"],
+        "next": ["ConnectionLostRetry","ReturnHome","OpenBox","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap"],
         "timeout": 1000,
         "on_error": "AttackLoop",
     },
@@ -331,7 +332,7 @@
         "roi": [528,546,228,139],
         "threshold": 0.8,
         "action": "Click",
-        "next": ["RewardOkay","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","AttackStart"],
+        "next": ["ConnectionLostRetry","RewardOkay","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","AttackStart"],
         "timeout": 10000,
         "on_error": "AttackLoop",
     },
@@ -414,6 +415,18 @@
         "on_error": "AttackLoop",
     },
 
+    // 系统的断线弹窗可以遮住结算页，弹窗后方的回营按钮仍可能被识别。
+    "ConnectionLostRetry": {
+        "focus": "连接中断，正在重试",
+        "recognition": "TemplateMatch",
+        "template": "ConnectionLostRetryCn.png",
+        "roi": [275,210,781,320],
+        "threshold": 0.93,
+        "action": "Click",
+        "target": [339,450,56,34],
+        "post_delay": 2500,
+        "next": "AttackLoop",
+    },
     "Exception": {
         "focus": "Exception!",
         "recognition": "TemplateMatch",
