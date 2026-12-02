@@ -4,8 +4,11 @@
 //! everything that matters is either unit-tested in Rust or verifiable in a
 //! browser against the same commands.
 
+mod run_log;
+
 use base64::Engine as _;
 use maacoc_engine::{frames::FrameStore, DeviceTarget, NodeEvent, Runner, Strategy};
+use run_log::RunLog;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
@@ -117,6 +120,7 @@ struct Inner {
     recorder: Option<FrameStore>,
     last_reco: i64,
     log_dir: String,
+    run_log: Option<RunLog>,
     events: VecDeque<NodeEvent>,
     started: Option<Instant>,
     battles: usize,
@@ -126,6 +130,17 @@ struct Inner {
     panel: String,
     last_connection_check: Option<Instant>,
     retiring: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Inner {
+    fn log(&mut self, write: impl FnOnce(&mut RunLog) -> std::io::Result<()>) {
+        if let Some(log) = self.run_log.as_mut() {
+            if let Err(err) = write(log) {
+                eprintln!("MaaCoC 日志写入失败: {err}");
+                self.run_log = None;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -147,6 +162,7 @@ impl AppState {
                 recorder: None,
                 last_reco: 0,
                 log_dir,
+                run_log: None,
                 events: VecDeque::new(),
                 started: None,
                 battles: 0,
@@ -378,6 +394,7 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
     let mut inner = state.inner.lock().unwrap();
     match outcome {
         Ok(runner) => {
+            inner.log(|log| log.message("connected", &runner.label));
             inner.detail = runner.label.clone();
             inner.phase = Phase::Ready;
             inner.runner = Some(runner);
@@ -396,6 +413,7 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
             Ok(status_of(&inner))
         }
         Err(err) => {
+            inner.log(|log| log.message("connect_failed", &err));
             inner.phase = Phase::Error;
             inner.detail = err.clone();
             Err(err)
@@ -421,7 +439,12 @@ fn begin(inner: &mut Inner) -> Result<(), String> {
     } else if !runner.running() {
         inner.panel = panel_sizes(runner).unwrap_or_default();
     }
-    result.map_err(|e| e.to_string())?;
+    if let Err(err) = result {
+        let err = err.to_string();
+        inner.log(|log| log.message("start_failed", &err));
+        return Err(err);
+    }
+    inner.log(|log| log.message("start", &entry));
     inner.phase = Phase::Running;
     inner.task_error.clear();
     inner.started = Some(Instant::now());
@@ -449,6 +472,8 @@ async fn stop(state: State<'_, AppState>) -> Result<Status, String> {
     inner.phase = if inner.runner.is_some() { Phase::Ready } else { Phase::Idle };
     inner.started = None;
     restore_after_farming(&mut inner);
+    let error = inner.task_error.clone();
+    inner.log(|log| log.message("stopped", &error));
     Ok(status_of(&inner))
 }
 
@@ -473,6 +498,8 @@ async fn disconnect(state: State<'_, AppState>) -> Result<Status, String> {
     if let Some(err) = restore_error {
         inner.task_error = err;
     }
+    let error = inner.task_error.clone();
+    inner.log(|log| log.message("disconnected", &error));
     Ok(status_of(&inner))
 }
 
@@ -541,6 +568,8 @@ async fn status(state: State<'_, AppState>) -> Result<Status, String> {
             if runner.as_ref().is_some_and(Runner::needs_farming_screen_reset) {
                 inner.detail.push_str("，未能确认恢复默认分辨率");
             }
+            let detail = inner.detail.clone();
+            inner.log(|log| log.message("device_lost", &detail));
             let status = status_of(&inner);
             // Keep cleanup handles so process exit waits until MAA has stopped
             // using its libraries; detached cleanup can race static destructors.
@@ -606,6 +635,7 @@ async fn events(state: State<'_, AppState>) -> Result<Vec<NodeEvent>, String> {
         if event.kind == "recognition" && event.reco_id > 0 {
             inner.last_reco = event.reco_id;
         }
+        inner.log(|log| log.action(event));
         inner.events.push_back(event.clone());
         while inner.events.len() > 300 {
             inner.events.pop_front();
@@ -625,6 +655,8 @@ async fn events(state: State<'_, AppState>) -> Result<Vec<NodeEvent>, String> {
     if finished {
         finish_task(&mut inner);
         restore_after_farming(&mut inner);
+        let detail = if inner.task_error.is_empty() { &inner.detail } else { &inner.task_error }.clone();
+        inner.log(|log| log.message("finished", &detail));
     }
     Ok(fresh)
 }
@@ -682,20 +714,24 @@ async fn frame(state: State<'_, AppState>) -> Result<Option<Frame>, String> {
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
-            // MaaFramework would otherwise log next to the working directory,
-            // which for a double-clicked .app is somewhere unwritable.
-            let log_dir = app
-                .path()
-                .app_log_dir()
-                .ok()
-                .filter(|dir| std::fs::create_dir_all(dir).is_ok())
-                .map(|dir| {
-                    let _ = maacoc_engine::set_log_dir(&dir);
-                    dir.to_string_lossy().into_owned()
-                })
-                .unwrap_or_default();
+            // The SDK has no file log level. Disable its unfiltered disk log
+            // and keep only bounded, user-facing milestones in the desktop log.
+            maacoc_engine::set_log_dir(std::path::Path::new(""))
+                .map_err(|err| std::io::Error::other(err.to_string()))?;
+            let dir = app.path().app_log_dir().ok();
             let settings = load_settings(app.handle());
-            app.manage(AppState::new(settings, log_dir));
+            let log_dir = dir.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
+            let state = AppState::new(settings, log_dir);
+            if let Some(dir) = dir {
+                match std::fs::create_dir_all(&dir).and_then(|_| RunLog::open(&dir)) {
+                    Ok(mut log) => {
+                        let _ = log.message("app_start", env!("CARGO_PKG_VERSION"));
+                        state.inner.lock().unwrap().run_log = Some(log);
+                    }
+                    Err(err) => eprintln!("MaaCoC 日志初始化失败: {err}"),
+                }
+            }
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
