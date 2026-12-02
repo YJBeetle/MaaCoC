@@ -29,6 +29,7 @@ pub struct Runner {
     resource: Resource,
     controller: Option<Controller>,
     sink_id: i64,
+    history_sink: Option<i64>,
     bus: EventBus,
     pub label: String,
     army_read: crate::army::ReadResult,
@@ -163,6 +164,9 @@ impl Drop for Runner {
             if self.sink_id > 0 {
                 self.tasker.remove_context_sink(self.sink_id);
             }
+            if let Some(sink) = self.history_sink {
+                self.tasker.remove_context_sink(sink);
+            }
         }
     }
 }
@@ -234,6 +238,7 @@ impl Runner {
             controller,
             resource,
             sink_id,
+            history_sink: None,
             tasker,
             bus,
             label,
@@ -264,6 +269,45 @@ impl Runner {
 
     pub fn tasker(&self) -> &Tasker {
         &self.tasker
+    }
+
+    /// The image limit only bounds pixels. MaaFramework also retains every
+    /// recognition, action and node detail for the lifetime of a resident task.
+    pub fn enable_farming_history_pruning(&mut self) -> Result<()> {
+        self.retain_farming_history_for(Duration::from_secs(60))
+    }
+
+    fn retain_farming_history_for(&mut self, interval: Duration) -> Result<()> {
+        if self.history_sink.is_some() {
+            return Ok(());
+        }
+        let tasker = self.tasker.raw() as usize;
+        let last_prune = std::sync::Mutex::new(Instant::now());
+        let sink = self.tasker.add_context_sink(move |msg, details| {
+            if msg != "Node.Action.Succeeded" {
+                return;
+            }
+            let mut last = last_prune.lock().unwrap();
+            if last.elapsed() < interval {
+                return;
+            }
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(details) else {
+                return;
+            };
+            // These nodes begin a fresh scan or round. Never clear at arbitrary
+            // times: e.g. StorageContinue targets the earlier AttackStart hit.
+            if matches!(
+                event["name"].as_str(),
+                Some("AttackLoop" | "FindNext" | "WaitingEndLoop" | "TryReturnHome")
+            ) {
+                // The synchronous callback is owned by this tasker and runs on
+                // its worker before the next pipeline action begins.
+                unsafe { maa_framework::sys::MaaTaskerClearCache(tasker as *mut _) };
+                *last = Instant::now();
+            }
+        })?;
+        self.history_sink = Some(sink);
+        Ok(())
     }
 
     pub fn bus(&self) -> &EventBus {
@@ -566,6 +610,13 @@ impl Runner {
             }
             thread::sleep(Duration::from_millis(20));
         }
+        self.cached_screencap_png()
+    }
+
+    /// Read the controller's latest scaled frame without queueing a capture.
+    pub fn cached_screencap_png(&self) -> Result<Vec<u8>> {
+        self.check_screen_geometry()?;
+        let controller = self.controller.as_ref().ok_or("当前无设备，无法截图")?;
         let image = controller.cached_image()?;
         image.to_vec().ok_or_else(|| "截图缓冲区为空".into())
     }
@@ -582,8 +633,56 @@ impl Runner {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_dir, adb_online, ScreenSize};
+    use super::{agent_dir, adb_online, Controller, DeviceTarget, MaaStatus, Runner, ScreenSize};
+    use maa_framework::custom_controller::CustomControllerCallback;
     use std::{path::Path, time::{Duration, Instant}};
+
+    struct TestPreview;
+
+    impl CustomControllerCallback for TestPreview {
+        fn connect(&self) -> bool {
+            true
+        }
+
+        fn request_uuid(&self) -> Option<String> {
+            Some("cache-pruning-test".into())
+        }
+
+        fn screencap(&self) -> Option<Vec<u8>> {
+            Some(include_bytes!("../../tests/fixtures/frames/0043-VictoryReturnHome.png").to_vec())
+        }
+
+        fn click(&self, x: i32, y: i32) -> bool {
+            (556..616).contains(&x) && (582..660).contains(&y)
+        }
+    }
+
+    #[test]
+    fn pruning_preserves_following_named_targets_and_cached_preview() -> crate::Result<()> {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let mut runner = Runner::connect(&assets, DeviceTarget::Headless, None)?;
+        let controller = Controller::new_custom(TestPreview)?;
+        assert_eq!(controller.wait(controller.post_connection()?), MaaStatus::SUCCEEDED);
+        runner.tasker.bind_controller(&controller)?;
+        runner.controller = Some(controller);
+        // Run the real native callback without waiting for the production interval.
+        runner.retain_farming_history_for(Duration::ZERO)?;
+        let pipeline = serde_json::json!({
+            "HistorySentinel": {"next": "AttackLoop", "pre_delay": 0, "post_delay": 0},
+            "AttackLoop": {"next": "PreviewTestMatch", "pre_delay": 0, "post_delay": 0},
+            "PreviewTestMatch": {
+                "recognition": "TemplateMatch", "template": "ReturnHome", "roi": [550, 580, 75, 90],
+                "threshold": 0.8, "next": "PreviewTestClick", "pre_delay": 0, "post_delay": 0,
+            },
+            "PreviewTestClick": {"action": "Click", "target": "PreviewTestMatch", "pre_delay": 0, "post_delay": 0},
+        });
+        runner.tasker.post_task_json("HistorySentinel", &pipeline)?;
+        assert!(runner.await_idle(Duration::from_secs(10)));
+        assert!(runner.tasker.get_latest_node("HistorySentinel")?.is_none());
+        assert!(runner.poll().iter().any(|e| e.kind == "action" && e.node == "PreviewTestClick" && e.hit));
+        assert_eq!(crate::frames::png_size(&runner.cached_screencap_png()?), crate::MATCH_SIZE);
+        Ok(())
+    }
 
     #[test]
     fn distinguishes_stock_resolution_from_an_override() {

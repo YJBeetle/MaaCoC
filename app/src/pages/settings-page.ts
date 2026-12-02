@@ -232,7 +232,7 @@ export class SettingsPage {
       "—",
     );
     this.syncSwitch("f-autostart", "连接后开始刷资源", undefined, state.settings.autoStart, (v) => void this.persist({ autoStart: v }));
-    this.syncSwitch("f-misses", "显示未命中节点", undefined, state.settings.showMisses, (v) => void this.persist({ showMisses: v }));
+    this.syncSwitch("f-misses", "显示识别明细", undefined, state.settings.showMisses, (v) => void this.persist({ showMisses: v }));
     this.syncSwitch("f-overlay", "画面叠加命中框", undefined, state.settings.overlayHits, (v) => void this.persist({ overlayHits: v }));
     this.syncSwitch("f-record", "记录节点画面", "保存到应用数据目录下的 frames", state.settings.recordFrames, (v) => void this.persist({ recordFrames: v }));
     this.syncSelect(

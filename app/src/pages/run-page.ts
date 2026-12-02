@@ -178,10 +178,10 @@ export class RunPage {
   }
 
   private renderTimeline(state: RunPageState) {
-    const visible = state.settings.showMisses ? state.events : state.events.filter((e) => e.error || e.hit || e.kind === "action");
+    const visible = state.settings.showMisses ? state.events : state.events.filter((e) => e.error || e.kind === "action");
     this.logCount.textContent = visible.length ? `最近 ${Math.min(200, visible.length)} 条` : "暂无事件";
     if (!this.logs.open) return;
-    const last = state.events.at(-1);
+    const last = visible.at(-1);
     if (last && last === this.lastEvent && this.lastShowMisses === state.settings.showMisses) return;
     this.lastEvent = last; this.lastShowMisses = state.settings.showMisses;
     if (!visible.length) {

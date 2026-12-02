@@ -223,17 +223,18 @@ fn frames_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// Follow the 记录节点画面 switch: the framework only keeps the frame behind a
-/// recognition when debug mode is on, so the toggle drives both the store and
-/// the global option.
+fn configure_recognition_images(runner: &Runner, settings: &Settings) -> Result<(), String> {
+    if runner.running() {
+        return Ok(());
+    }
+    Runner::set_reco_cache_limit(4).map_err(|e| e.to_string())?;
+    runner.set_debug_mode(settings.record_frames || settings.overlay_hits).map_err(|e| e.to_string())
+}
+
 fn apply_recording<R: Runtime>(inner: &mut Inner, app: &AppHandle<R>) -> Result<(), String> {
     let on = inner.settings.record_frames;
     if let Some(runner) = inner.runner.as_ref() {
-        // Debug mode is what makes "the frame a recognition saw" readable, which
-        // is the only live view available while a task owns the controller. The
-        // cache limit keeps it to a few frames instead of the 4096 default.
-        runner.set_debug_mode(true).map_err(|e| e.to_string())?;
-        maacoc_engine::runner::Runner::set_reco_cache_limit(4).map_err(|e| e.to_string())?;
+        configure_recognition_images(runner, &inner.settings)?;
     }
     inner.recorder = if on {
         Some(FrameStore::open(frames_dir(app)?))
@@ -325,11 +326,13 @@ async fn read_army<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) ->
     let cards = read_army_cards(&app)?;
     let mut inner = state.inner.lock().unwrap();
     let runner = inner.runner.as_ref().ok_or("请先连接手机")?;
+    configure_recognition_images(runner, &inner.settings)?;
     runner.start_read_army(&cards).map_err(|e| e.to_string())?;
     inner.phase = Phase::Running;
     inner.task_error.clear();
     inner.started = Some(Instant::now());
     inner.events.clear();
+    inner.last_reco = 0;
     Ok(status_of(&inner))
 }
 
@@ -356,6 +359,7 @@ async fn apply_army<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -
     let cards = read_army_cards(&app)?;
     let mut inner = state.inner.lock().unwrap();
     let runner = inner.runner.as_ref().ok_or("请先连接手机")?;
+    configure_recognition_images(runner, &inner.settings)?;
     runner
         .start_army(&inner.settings.army, &cards)
         .map_err(|e| e.to_string())?;
@@ -363,6 +367,7 @@ async fn apply_army<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -
     inner.task_error.clear();
     inner.started = Some(Instant::now());
     inner.events.clear();
+    inner.last_reco = 0;
     Ok(status_of(&inner))
 }
 
@@ -389,7 +394,10 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
         inner.settings.preferred_device.clone()
     };
     let outcome = assets_dir(&app).and_then(|assets| {
-        Runner::connect(&assets, DeviceTarget::Adb, preferred.as_deref()).map_err(|e| e.to_string())
+        let mut runner = Runner::connect(&assets, DeviceTarget::Adb, preferred.as_deref())
+            .map_err(|e| e.to_string())?;
+        runner.enable_farming_history_pruning().map_err(|e| e.to_string())?;
+        Ok(runner)
     });
     let mut inner = state.inner.lock().unwrap();
     match outcome {
@@ -424,6 +432,7 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
 fn begin(inner: &mut Inner) -> Result<(), String> {
     let entry = inner.settings.entry.clone();
     let runner = inner.runner.as_mut().ok_or("尚未连接设备")?;
+    configure_recognition_images(runner, &inner.settings)?;
     let result = runner.start_farming_with_tactics(
         &entry,
         inner.settings.strategy,
@@ -468,6 +477,7 @@ async fn stop(state: State<'_, AppState>) -> Result<Status, String> {
         if runner.running() {
             return Err("任务仍在停止，请稍后重试".into());
         }
+        let _ = runner.tasker().clear_cache();
     }
     inner.phase = if inner.runner.is_some() { Phase::Ready } else { Phase::Idle };
     inner.started = None;
@@ -636,10 +646,6 @@ async fn events(state: State<'_, AppState>) -> Result<Vec<NodeEvent>, String> {
             inner.last_reco = event.reco_id;
         }
         inner.log(|log| log.action(event));
-        inner.events.push_back(event.clone());
-        while inner.events.len() > 300 {
-            inner.events.pop_front();
-        }
     }
     if let (Some(store), Some(runner)) = (inner.recorder.as_ref(), inner.runner.as_ref()) {
         for event in &fresh {
@@ -652,11 +658,17 @@ async fn events(state: State<'_, AppState>) -> Result<Vec<NodeEvent>, String> {
             }
         }
     }
+    inner.events.extend(fresh.iter().cloned());
+    let expired = inner.events.len().saturating_sub(300);
+    inner.events.drain(..expired);
     if finished {
         finish_task(&mut inner);
         restore_after_farming(&mut inner);
         let detail = if inner.task_error.is_empty() { &inner.detail } else { &inner.task_error }.clone();
         inner.log(|log| log.message("finished", &detail));
+        if let Some(runner) = inner.runner.as_ref() {
+            let _ = runner.tasker().clear_cache();
+        }
     }
     Ok(fresh)
 }
@@ -688,13 +700,16 @@ async fn frame(state: State<'_, AppState>) -> Result<Option<Frame>, String> {
     let Some(runner) = inner.runner.as_ref() else {
         return Ok(None);
     };
-    // While a task runs the controller is owned by it, and a direct screencap
-    // comes back empty (observed on every poll during a battle). The frame the
-    // last recognition actually matched on is both available and more honest, so
-    // show that; debug mode keeps it alive for exactly one frame worth of work.
+    // A running pipeline already captures frames. Only the overlay needs the
+    // exact frame behind a recognition. The normal preview uses the latest capture.
     let png = if runner.running() {
-        let reco = inner.last_reco;
-        runner.recognition_png(reco).ok_or("任务运行中，等待下一次识别")?
+        let exact = (inner.settings.overlay_hits && inner.last_reco > 0)
+            .then(|| runner.recognition_png(inner.last_reco))
+            .flatten();
+        let Some(png) = exact.or_else(|| runner.cached_screencap_png().ok()) else {
+            return Ok(None);
+        };
+        png
     } else {
         runner.screencap_png().map_err(|e| e.to_string())?
     };
