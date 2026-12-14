@@ -17,6 +17,7 @@
         "next": [
             "ConnectionLostRetry",
             "Exception",
+            "StarBonusClaim",
             "AttackStart",
             "FindMatch",
             "FindNext",
@@ -332,8 +333,23 @@
         "roi": [528,546,228,139],
         "threshold": 0.8,
         "action": "Click",
-        "next": ["ConnectionLostRetry","RewardOkay","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","AttackStart"],
+        "next": ["ConnectionLostRetry","StarBonusClaim","RewardOkay","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","AttackStart"],
         "timeout": 10000,
+        "on_error": "AttackLoop",
+    },
+    // 领奖弹窗后方的战斗按钮仍有 0.99 匹配分，必须先检查领取按钮上的红色五星宝箱。
+    "StarBonusClaim": {
+        "focus": "领取胜利之星奖励",
+        "recognition": "TemplateMatch",
+        "template": "StarBonusClaim.png",
+        "method": 1,
+        "roi": [495,495,180,155],
+        "threshold": 0.05,
+        "action": "Click",
+        // 奖励飞入宝库时会短暂露出村庄。先等后续宝箱，避免在动画中开始查仓。
+        "post_delay": 1000,
+        "next": ["ConnectionLostRetry","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue","OpenBoxTap","OpenBox"],
+        "timeout": 8000,
         "on_error": "AttackLoop",
     },
     "RewardOkay": {

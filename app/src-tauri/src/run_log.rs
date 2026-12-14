@@ -97,6 +97,7 @@ fn is_milestone(node: &str) -> bool {
         "Launch"
             | "AttackStartAgain"
             | "ReturnHome"
+            | "StarBonusClaim"
             | "ConnectionLostRetry"
             | "ExceptionConfirmation"
             | "OpenBoxContinue"

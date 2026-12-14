@@ -103,3 +103,8 @@
 {"file":"0065-BattleResultConnectionLost.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"战斗结算上的系统断线弹窗","expected_hit":true}
 {"file":"0043-VictoryReturnHome.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"普通战斗结算不应触发重试","expected_hit":false}
 {"file":"0061-ChestSkipConfirm.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"宝箱确认框不应触发重试","expected_hit":false}
+{"file":"0066-StarBonusClaim.png","node":"StarBonusClaim","width":1280,"height":720,"label":"回营后的胜利之星奖励领取按钮","expected_hit":true}
+{"file":"0040-VillageAttackStart.png","node":"StarBonusClaim","width":1280,"height":720,"label":"普通村庄不应触发胜利之星领取","expected_hit":false}
+{"file":"0043-VictoryReturnHome.png","node":"StarBonusClaim","width":1280,"height":720,"label":"回营按钮不应触发胜利之星领取","expected_hit":false}
+{"file":"0027-BoxClaimReward.png","node":"StarBonusClaim","width":1280,"height":720,"label":"普通宝箱领取入口不应触发胜利之星领取","expected_hit":false}
+{"file":"0064-ChestSnackContinue.png","node":"StarBonusClaim","width":1280,"height":720,"label":"宝箱奖励继续按钮不应触发胜利之星领取","expected_hit":false}

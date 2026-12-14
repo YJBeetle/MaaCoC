@@ -457,6 +457,23 @@ mod tests {
     }
 
     #[test]
+    fn star_bonus_precedes_the_dimmed_village_attack_button() {
+        let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
+        for entry in ["ReturnHome", "AttackLoop"] {
+            let node = doc.node(entry).unwrap();
+            let next = node["next"].as_array().unwrap();
+            let claim = next.iter().position(|name| name == "StarBonusClaim").unwrap();
+            let attack = next.iter().position(|name| name == "AttackStart").unwrap();
+            assert!(claim < attack, "{entry} must handle the reward before attacking");
+        }
+        let claim = doc.node("StarBonusClaim").unwrap();
+        let follow_up = claim["next"].as_array().unwrap();
+        assert!(follow_up.iter().any(|name| name == "OpenBoxContinue"));
+        assert!(!follow_up.iter().any(|name| name == "AttackStart"));
+        assert_eq!(claim["on_error"], "AttackLoop");
+    }
+
+    #[test]
     fn blanking_preserves_length_and_offsets() {
         let text = "{\"a\": 1, // hi\n}";
         let blanked = blank_jsonc(text);
