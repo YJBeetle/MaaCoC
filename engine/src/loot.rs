@@ -80,20 +80,23 @@ fn panel_loot(detail: &Value) -> Option<[u64; 3]> {
         let Some(text) = item["text"].as_str() else { continue };
         boxes.push((y + h / 2, x, text.to_owned()));
     }
-    boxes.sort_by_key(|(y, x, _)| (*y, *x));
-    let mut lines: Vec<(i64, String)> = Vec::new();
-    for (y, _x, text) in boxes {
+    boxes.sort_by_key(|(y, _, _)| *y);
+    let mut lines: Vec<(i64, Vec<(i64, String)>)> = Vec::new();
+    for (y, x, text) in boxes {
         match lines.last_mut() {
             Some((ly, acc)) if (y - *ly).abs() <= 10 => {
-                acc.push(' ');
-                acc.push_str(&text);
+                acc.push((x, text));
             }
-            _ => lines.push((y, text)),
+            _ => lines.push((y, vec![(x, text)])),
         }
     }
     let values: Vec<u64> = lines
-        .iter()
-        .filter_map(|(_, t)| crate::storage::number(t))
+        .into_iter()
+        .filter_map(|(_, mut parts)| {
+            parts.sort_by_key(|(x, _)| *x);
+            let text = parts.into_iter().map(|(_, text)| text).collect::<String>();
+            crate::storage::number(&text)
+        })
         .filter(|v| *v <= 1_000_000_000)
         .collect();
     (values.len() == 3).then(|| [values[0], values[1], values[2]])
@@ -101,12 +104,12 @@ fn panel_loot(detail: &Value) -> Option<[u64; 3]> {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LootDecision { Attack, Skip, SkipLimit }
+pub enum LootDecision { Attack, Retry, Skip, Unreadable, SkipLimit }
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpponentLoot {
-    pub amounts: [u64; 3],
+    pub amounts: Option<[u64; 3]>,
     pub decision: LootDecision,
     pub skips: u32,
     pub max_skips: u32,
@@ -114,10 +117,41 @@ pub struct OpponentLoot {
 
 pub type LootReading = Arc<Mutex<Option<OpponentLoot>>>;
 
+#[derive(Default)]
+struct Search {
+    task_id: i64,
+    skips: u32,
+    misses: u32,
+}
+
+impl Search {
+    fn decide(&mut self, task_id: i64, filter: &LootFilter, loot: Option<[u64; 3]>) -> LootDecision {
+        if self.task_id != task_id {
+            *self = Self { task_id, ..Self::default() };
+        }
+        if loot.is_none() {
+            self.misses += 1;
+            if self.misses < 3 {
+                return LootDecision::Retry;
+            }
+        }
+        self.misses = 0;
+        if loot.is_some_and(|values| filter.accepts(values)) {
+            self.skips = 0;
+            return LootDecision::Attack;
+        }
+        if self.skips >= filter.max_skips {
+            return LootDecision::SkipLimit;
+        }
+        self.skips += 1;
+        if loot.is_some() { LootDecision::Skip } else { LootDecision::Unreadable }
+    }
+}
+
 pub fn register(resource: &Resource) -> crate::Result<LootReading> {
     let reading = LootReading::default();
     let latest = reading.clone();
-    let skips = Mutex::new((0_i64, 0_u32, 0_u32));
+    let search = Mutex::new(Search::default());
     resource.register_custom_recognition(
         "AvailableLoot",
         Box::new(FnRecognition::new(move |context, args| {
@@ -128,8 +162,7 @@ pub fn register(resource: &Resource) -> crate::Result<LootReading> {
             if args.image.width() != 1280 || args.image.height() != 720 {
                 return None;
             }
-            // 收益筛选只在准备页生效：没有"下一个"按钮说明已开战或仍在加载，
-            // 直接走原流程（已开战则投放打完），绝不因读不到战利品而停局。
+            // 换人过渡、断线弹窗和已开战都可能没有“下一个”，交给主循环重新判定。
             let prep = context
                 .run_recognition_direct(
                     "TemplateMatch",
@@ -140,8 +173,11 @@ pub fn register(resource: &Resource) -> crate::Result<LootReading> {
                 .flatten()
                 .is_some();
             if !prep {
-                context.override_next(args.node_name, &[accept]).ok()?;
-                return Some((*args.roi, json!({"loot":null,"next":accept}).to_string()));
+                if !context.override_next(args.node_name, &["AttackLoop"]).ok()? {
+                    return None;
+                }
+                search.lock().ok()?.misses = 0;
+                return Some((*args.roi, json!({"loot":null,"next":"AttackLoop"}).to_string()));
             }
             let panel = context
                 .run_recognition_direct(
@@ -149,52 +185,25 @@ pub fn register(resource: &Resource) -> crate::Result<LootReading> {
                     &json!({"roi":[90,70,180,160],"only_rec":false,"threshold":0.6}).to_string(),
                     args.image,
                 )
-                .ok()??;
-            let loot = panel_loot(&panel.detail);
-            let mut state = skips.lock().ok()?;
-            if state.0 != args.task_id {
-                *state = (args.task_id, 0, 0);
-            }
-            let next = match loot {
-                // 点"下一个"后的换对手过渡帧面板为空，属正常瞬态；重试而非停局。
-                None => {
-                    state.2 += 1;
-                    if state.2 > 6 {
-                        "LootReadFailed"
-                    } else {
-                        "LootRetry"
-                    }
-                }
-                Some(values) if filter.accepts(values) => {
-                    state.1 = 0;
-                    state.2 = 0;
-                    accept
-                }
-                Some(_) => {
-                    state.1 += 1;
-                    state.2 = 0;
-                    if state.1 > filter.max_skips {
-                        "LootSkipLimit"
-                    } else {
-                        "LootSkip"
-                    }
-                }
+                .ok()
+                .flatten();
+            let loot = panel.as_ref().and_then(|result| panel_loot(&result.detail));
+            let mut state = search.lock().ok()?;
+            let decision = state.decide(args.task_id, &filter, loot);
+            let next = match decision {
+                LootDecision::Attack => accept,
+                LootDecision::Retry => "LootRetry",
+                LootDecision::Skip => "LootSkip",
+                LootDecision::Unreadable => "LootReadFailed",
+                LootDecision::SkipLimit => "LootSkipLimit",
             };
-            eprintln!("收益筛选: {loot:?}，连续跳过 {}，下一步 {next}", state.1);
             if !context.override_next(args.node_name, &[next]).ok()? {
                 return None;
             }
-            if let Some(amounts) = loot {
-                let decision = match next {
-                    "LootSkip" => LootDecision::Skip,
-                    "LootSkipLimit" => LootDecision::SkipLimit,
-                    _ => LootDecision::Attack,
-                };
-                *latest.lock().ok()? = Some(OpponentLoot {
-                    amounts, decision, skips: state.1, max_skips: filter.max_skips,
-                });
-            }
-            Some((*args.roi, json!({"loot":loot,"skips":state.1,"next":next}).to_string()))
+            *latest.lock().ok()? = Some(OpponentLoot {
+                amounts: loot, decision, skips: state.skips, max_skips: filter.max_skips,
+            });
+            Some((*args.roi, json!({"loot":loot,"skips":state.skips,"next":next}).to_string()))
         })),
     )?;
     Ok(reading)
@@ -203,6 +212,25 @@ pub fn register(resource: &Resource) -> crate::Result<LootReading> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn empty_reads_retry_then_share_the_skip_budget_and_recover() {
+        use LootDecision::*;
+        let mut search = Search::default();
+        let filter = LootFilter { max_skips: 2, ..Default::default() };
+        assert!(matches!(search.decide(1, &filter, None), Retry));
+        assert!(matches!(search.decide(1, &filter, None), Retry));
+        assert_eq!(search.skips, 0);
+        assert!(matches!(search.decide(1, &filter, None), Unreadable));
+        assert!(matches!(search.decide(1, &filter, Some([1; 3])), Skip));
+        assert!(matches!(search.decide(1, &filter, Some([1; 3])), SkipLimit));
+        assert_eq!(search.skips, 2);
+        assert!(matches!(search.decide(1, &filter, Some([500_000; 3])), Attack));
+        assert_eq!(search.skips, 0);
+        assert!(matches!(search.decide(1, &filter, None), Retry));
+        assert!(matches!(search.decide(2, &filter, None), Retry));
+        assert_eq!(search.misses, 1);
+    }
+
     #[test]
     fn thresholds_support_any_all_zero_and_exact_boundary() {
         let mut f = LootFilter {
@@ -264,7 +292,7 @@ mod tests {
         // 同一行被拆成两框时按 X 拼接。
         let split = json!({"filtered":[
             item(98, 92, 50, 21, 0.99, "1820"),
-            item(150, 92, 59, 21, 0.99, "646"),
+            item(150, 90, 59, 21, 0.99, "646"),
             item(96, 127, 120, 26, 0.99, "1900646"),
             item(100, 168, 76, 24, 0.99, "11728"),
         ]});

@@ -247,6 +247,7 @@ async function toggleRun() {
   state.error = "";
   state.runError = "";
   state.runAction = stopping ? "stopping" : "starting";
+  if (!stopping) state.events.length = 0;
   render();
   try {
     state.status = stopping ? await api.stop() : await api.start();
@@ -272,7 +273,7 @@ function go(page: string) {
 
 function render() {
   const phase = state.status.phase;
-  const problem = state.runError || state.status.taskError || state.error || (phase === "error" ? state.status.detail : "");
+  const problem = state.runError || (state.runAction === "starting" ? "" : state.status.taskError) || state.error || (phase === "error" ? state.status.detail : "");
   ui.chip.textContent = problem;
   ui.chip.classList.toggle("error", Boolean(problem));
   const running = phase === "running";

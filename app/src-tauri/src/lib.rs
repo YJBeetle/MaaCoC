@@ -684,7 +684,7 @@ fn finish_task(inner: &mut Inner) {
         Some(e)
             if matches!(
                 e.node.as_str(),
-                "LootReadFailed" | "LootSkipLimit" | "ArmyFailed" | "ArmyReadNotReady"
+                "LootSkipLimit" | "ArmyFailed" | "ArmyReadNotReady"
             ) =>
         {
             inner.task_error = e.focus.clone();
@@ -835,7 +835,7 @@ mod tests {
 
     #[test]
     fn task_failure_keeps_connection_ready_and_preserves_the_army() {
-        for name in ["ArmyFailed", "ArmyReadNotReady", "LootReadFailed", "LootSkipLimit"] {
+        for name in ["ArmyFailed", "ArmyReadNotReady", "LootSkipLimit"] {
             let state = AppState::new(Settings::default(), String::new());
             let mut inner = state.inner.lock().unwrap();
             inner.phase = Phase::Running;

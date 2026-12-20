@@ -192,7 +192,7 @@ export class SettingsPage {
   render(state: SettingsPageState) {
     this.lootFilter = state.settings.lootFilter ?? DEFAULT_SETTINGS.lootFilter;
     const loot = this.lootFilter;
-    const enabled = this.syncSwitch("f-loot-enabled", "启用收益筛选", "停止后修改，下一次开始生效。只在搜索对手时判断，已开战时继续原流程。", loot.enabled, (v) => this.updateLoot({ enabled: v }));
+    const enabled = this.syncSwitch("f-loot-enabled", "启用收益筛选", "停止后修改，下一次开始生效。战利品连续三次读不清会跳过对手，计入连续跳过上限。", loot.enabled, (v) => this.updateLoot({ enabled: v }));
     enabled?.toggleAttribute("disabled", state.running);
     const mode = this.syncSelect("f-loot-mode", "条件关系", "只计算大于 0 的门槛；全部为 0 时不限制收益。", [{value:"any",label:"任一条件满足就开战"},{value:"all",label:"全部条件满足才开战"}], loot.matchAny ? "any" : "all", (v) => this.updateLoot({matchAny:v === "any"}), "—");
     if (mode) mode.disabled = state.running || !loot.enabled;

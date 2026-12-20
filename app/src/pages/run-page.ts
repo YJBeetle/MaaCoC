@@ -104,13 +104,15 @@ export class RunPage {
       const amounts = el("dl", { class: "loot-amounts" });
       ["金币", "圣水", "黑油"].forEach((name, i) => {
         const group = el("div");
-        group.append(el("dt", { text: name }), el("dd", { text: loot.amounts[i].toLocaleString("zh-CN") }));
+        group.append(el("dt", { text: name }), el("dd", { text: loot.amounts?.[i].toLocaleString("zh-CN") ?? "—" }));
         amounts.append(group);
       });
       const decision = {
         attack: "条件满足，准备开战",
         skip: `条件未满足，跳过对手（连续 ${loot.skips}/${loot.maxSkips}）`,
-        skipLimit: "条件未满足，达到跳过上限，停止搜索",
+        retry: "战利品暂未读清，正在重试",
+        unreadable: `战利品未读清，跳过对手（连续 ${loot.skips}/${loot.maxSkips}）`,
+        skipLimit: "达到连续跳过上限，停止搜索",
       }[loot.decision];
       this.loot.replaceChildren(
         el("div", { class: "loot-heading", text: "最近对手 · 可掠夺资源" }),
