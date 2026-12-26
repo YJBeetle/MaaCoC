@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Fetch the pinned MaaCommonAssets PP-OCR v4 Chinese model (Apache-2.0)."""
 import hashlib
+import http.client
+import socket
+import time
+import urllib.error
 from pathlib import Path
 import urllib.request
 
@@ -12,6 +16,25 @@ FILES = {
 }
 
 
+def download(url):
+    for delay in (3, 10, 30, None):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (408, 429, 500, 502, 503, 504) or delay is None:
+                raise
+            exc.close()
+        except urllib.error.URLError as exc:
+            if not isinstance(exc.reason, (TimeoutError, ConnectionError, socket.gaierror)) or delay is None:
+                raise
+        except (TimeoutError, ConnectionError, http.client.IncompleteRead):
+            if delay is None:
+                raise
+        print(f"OCR 下载暂时失败，{delay} 秒后重试: {url}", flush=True)
+        time.sleep(delay)
+
+
 def main():
     root = Path(__file__).resolve().parent.parent / "assets/model/ocr"
     root.mkdir(parents=True, exist_ok=True)
@@ -21,8 +44,7 @@ def main():
             print(f"OCR 已就绪: {name}")
             continue
         url = f"https://raw.githubusercontent.com/MaaXYZ/MaaCommonAssets/{REVISION}/OCR/ppocr_v4/zh_cn/{name}"
-        with urllib.request.urlopen(url, timeout=60) as response:
-            data = response.read()
+        data = download(url)
         if hashlib.sha256(data).hexdigest() != digest:
             raise RuntimeError(f"OCR 校验失败: {name}")
         temporary = path.with_suffix(path.suffix + ".part")
