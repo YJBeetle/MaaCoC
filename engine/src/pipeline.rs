@@ -457,6 +457,15 @@ mod tests {
     }
 
     #[test]
+    fn resuming_a_battle_never_falls_through_to_surrender() {
+        let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
+        let node = doc.node("AttackLoop").unwrap();
+        let next = node["next"].as_array().unwrap();
+        assert!(next.iter().any(|n| n == "BattleReady"));
+        assert!(!next.iter().any(|n| n == "Surrender"));
+    }
+
+    #[test]
     fn welcome_requires_title_then_confirmation_before_attacking() {
         let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
         let node = doc.node("AttackLoop").unwrap();

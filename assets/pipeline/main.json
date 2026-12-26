@@ -23,7 +23,6 @@
             "FindMatch",
             "FindNext",
             "BattleReady",
-            "Surrender",
             "ReturnHome",
             "OpenBox",
             "OpenBoxSkipConfirm",
