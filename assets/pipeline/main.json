@@ -17,6 +17,7 @@
         "next": [
             "ConnectionLostRetry",
             "Exception",
+            "WelcomeBack",
             "StarBonusClaim",
             "AttackStart",
             "FindMatch",
@@ -34,6 +35,24 @@
         ],
         "timeout": 10000,
         "on_error": "Main",
+    },
+    // 欢迎弹窗下的战斗按钮仍可高分命中，先核对标题和确认按钮。
+    "WelcomeBack": {
+        "recognition": "TemplateMatch",
+        "template": "WelcomeBackCn.png",
+        "roi": [450,38,380,115],
+        "threshold": 0.93,
+        "next": "WelcomeConfirm",
+    },
+    "WelcomeConfirm": {
+        "recognition": "TemplateMatch",
+        "template": "WelcomeConfirmCn.png",
+        "roi": [500,525,280,150],
+        "threshold": 0.93,
+        "timeout": 1200,
+        "action": "Click",
+        "next": "AttackLoop",
+        "on_error": "AttackLoop",
     },
     "AttackStart": {
         "focus": "AttackStart!",

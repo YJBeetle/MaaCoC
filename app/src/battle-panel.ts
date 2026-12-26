@@ -12,6 +12,7 @@ const stages: Record<string, string> = {
   FindSiege: "投放战车", DeploySiege: "投放战车", FindHero: "投放英雄", DeployHero: "投放英雄",
   SkillHero: "释放英雄技能", FindSpell: "投放法术", DeploySpell: "投放法术",
   WaitingEndLoop: "等待战斗结束", WaitingEnd: "战斗结束", ReturnHome: "返回村庄",
+  WelcomeBack: "识别回村提示", WelcomeConfirm: "确认回村提示",
   RewardOkay: "领取奖励", StarBonusClaim: "领取胜利之星奖励", OpenBox: "领取奖励",
   Surrender: "结束战斗", SurrenderConfirmation: "结束战斗", TryReturnHome: "返回村庄",
   Exception: "恢复连接", OpenBoxTap: "领取奖励", CloseDialog: "关闭弹窗",

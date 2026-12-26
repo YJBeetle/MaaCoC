@@ -457,6 +457,22 @@ mod tests {
     }
 
     #[test]
+    fn welcome_requires_title_then_confirmation_before_attacking() {
+        let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
+        let node = doc.node("AttackLoop").unwrap();
+        let next = node["next"].as_array().unwrap();
+        let position = |name: &str| next.iter().position(|value| value == name).unwrap();
+        assert!(position("WelcomeBack") < position("AttackStart"));
+        let title = doc.node("WelcomeBack").unwrap();
+        assert!(title.get("action").is_none());
+        assert_eq!(title["next"], "WelcomeConfirm");
+        let button = doc.node("WelcomeConfirm").unwrap();
+        assert_eq!(button["recognition"], "TemplateMatch");
+        assert_eq!(button["action"], "Click");
+        assert_eq!(button["on_error"], "AttackLoop");
+    }
+
+    #[test]
     fn star_bonus_precedes_the_dimmed_village_attack_button() {
         let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
         for entry in ["ReturnHome", "AttackLoop"] {
