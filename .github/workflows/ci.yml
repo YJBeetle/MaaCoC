@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-14]
+        os: [ubuntu-22.04, windows-latest, macos-15]
     defaults:
       run:
         shell: bash
@@ -48,6 +48,7 @@ jobs:
 
       - name: 单元测试
         run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then export PATH="$PWD/vendor/bin:$PATH"; fi
           cargo test --workspace --no-run
           ./scripts/sync-libs.sh
           cargo test --workspace

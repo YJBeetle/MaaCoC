@@ -32,7 +32,11 @@ url="https://github.com/MaaXYZ/MaaFramework/releases/download/${MAA_VERSION}/${n
 echo "下载 $url"
 rm -rf vendor && mkdir -p vendor
 curl -sSLf --retry 3 -o vendor/sdk.zip "$url"
-unzip -q vendor/sdk.zip -d vendor
+if [ "$os" = win ]; then
+    python -m zipfile -e vendor/sdk.zip vendor
+else
+    unzip -q vendor/sdk.zip -d vendor
+fi
 rm vendor/sdk.zip
 # Some archives wrap everything in a single directory named after the build,
 # others (the Windows one) already have bin/ at the top level. Only flatten the
