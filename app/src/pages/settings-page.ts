@@ -325,7 +325,7 @@ export class SettingsPage {
     const enabled = this.syncSwitch("f-loot-enabled", "启用收益筛选", "停止后修改，下一次开始生效。战利品连续三次读不清会跳过对手，计入连续跳过上限。", loot.enabled, (v) => this.updateLoot({ enabled: v }));
     enabled?.toggleAttribute("disabled", busy);
     const adapt = this.syncSwitch("f-loot-adapt", "按仓库余量筛选",
-      "需开启满仓停止。忽略已满资源，门槛不超过剩余容量，金水合计仅计算可存入的部分。读数不可靠时沿用原条件。",
+      "需开启满仓停止。忽略已满资源，门槛不超过剩余容量，金水合计只算可存入部分。任一模式优先选择仍能存下完整门槛的资源。读数不可靠时沿用原条件。",
       loot.adaptToStorage, value => this.updateLoot({ adaptToStorage: value }));
     adapt?.toggleAttribute("disabled", busy || !loot.enabled || !state.settings.stopWhenFull);
     const mode = this.syncSelect("f-loot-mode", "条件关系", "只计算大于 0 的门槛，全部为 0 时不限制收益。",

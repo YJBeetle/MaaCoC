@@ -73,7 +73,10 @@ export interface Status {
   currentNode: string;
   /** Physical and current panel size, as `wm size` reports them. */
   panel: string;
-  latestLoot?: { amounts: [number, number, number] | null; decision: "retry" | "unreadable" | "attack" | "skip" | "skipLimit"; skips: number; maxSkips: number } | null;
+  latestLoot?: {
+    room?: [number, number, number] | null;
+    advice?: { side: "left" | "right"; targets: [number, number][] } | null;
+    amounts: [number, number, number] | null; decision: "retry" | "unreadable" | "attack" | "skip" | "skipLimit"; skips: number; maxSkips: number } | null;
   resources?: (ResourceReading | null)[];
 }
 

@@ -111,6 +111,11 @@ export class RunPage {
       names.forEach((name, i) => {
         const group = el("div");
         group.append(el("dt", { text: name }), el("dd", { text: loot.amounts?.[i].toLocaleString("zh-CN") ?? "—" }));
+        const free = loot.room?.[i];
+        const amount = loot.amounts?.[i];
+        if (free != null && amount != null && (free === 0 || amount > free)) {
+          group.append(el("dt", { text: free === 0 ? "已满" : "可存 " + format.format(free) }));
+        }
         amounts.append(group);
       });
       const decision = {
@@ -124,6 +129,10 @@ export class RunPage {
         el("div", { class: "loot-heading", text: "最近对手 · 可掠夺资源" }),
         amounts,
         el("div", { class: "loot-decision", text: decision }),
+        ...(lootFilter.adaptToStorage && stopWhenFull && !loot.room
+          ? [el("div", { class: "loot-decision", text: "余量未确认，按原门槛筛选" })] : []),
+        ...(loot.advice ? [el("div", { class: "loot-decision",
+          text: `准备画面 · ${loot.advice.side === "left" ? "左" : "右"}侧疑似有 ${loot.advice.targets.length} 座圣水瓶，仅供参考` })] : []),
       );
     }
     this.renderResources(state);

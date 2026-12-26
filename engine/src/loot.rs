@@ -48,6 +48,16 @@ impl LootFilter {
         // windfall to the combined threshold. Preserve raw loot for the UI.
         let mut loot = loot;
         if let Some(room) = room.filter(|_| self.adapt_to_storage) {
+            // In "any" mode filling the last few units should not win over
+            // a configured resource that still has room for a full haul.
+            let space = [room[0], room[1], room[2], room[0].saturating_add(room[1])];
+            if self.match_any && thresholds.iter().zip(space).any(|(&min, free)| min > 0 && free >= min) {
+                for (min, free) in thresholds.iter_mut().zip(space) {
+                    if free < *min {
+                        *min = 0;
+                    }
+                }
+            }
             for i in 0..3 {
                 thresholds[i] = thresholds[i].min(room[i]);
                 loot[i] = loot[i].min(room[i]);
@@ -128,13 +138,15 @@ pub enum LootDecision {
     SkipLimit,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpponentLoot {
     pub amounts: Option<[u64; 3]>,
     pub decision: LootDecision,
     pub skips: u32,
     pub max_skips: u32,
+    pub room: Option<[u64; 3]>,
+    pub advice: Option<crate::scouting::ScoutAdvice>,
     // Per-task counters travel with the latest reading so polling it twice
     // cannot double count, and several reads within one poll are all included.
     #[serde(skip)]
@@ -252,6 +264,12 @@ pub(crate) fn register(resource: &Resource, storage: crate::storage::CapacityCac
             }
             *latest.lock().ok()? = Some(OpponentLoot {
                 amounts: loot,
+                room,
+                advice: if matches!(decision, LootDecision::Attack) {
+                    crate::scouting::analyze_preparation(args.image)
+                } else {
+                    None
+                },
                 decision,
                 skips: state.skips,
                 max_skips: filter.max_skips,
@@ -325,6 +343,27 @@ mod tests {
         assert!(!filter.accepts([900_000, 100_000, 0], Some([0, 900_000, 20_000])));
         let combined = LootFilter { min_gold: 0, ..filter };
         assert!(!combined.accepts([900_000, 100_000, 0], Some([1, 900_000, 20_000])));
+    }
+
+    #[test]
+    fn a_tiny_remainder_does_not_win_over_a_full_haul() {
+        let filter = LootFilter {
+            adapt_to_storage: true,
+            min_gold: 500_000,
+            min_dark: 5_000,
+            min_gold_elixir: 0,
+            ..Default::default()
+        };
+        assert!(!filter.accepts([900_000, 0, 38], Some([1, 0, 9000])));
+        assert!(filter.accepts([0, 0, 5000], Some([1, 0, 9000])));
+        assert!(filter.accepts([1, 0, 0], Some([1, 0, 38])));
+        assert!(filter.accepts([900_000, 0, 38], None));
+        let all = LootFilter {
+            match_any: false,
+            ..filter
+        };
+        assert!(!all.accepts([0, 0, 5000], Some([1, 0, 9000])));
+        assert!(all.accepts([1, 0, 5000], Some([1, 0, 9000])));
     }
 
     #[test]

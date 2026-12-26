@@ -306,13 +306,15 @@ mod tests {
         m.start();
         let reading = OpponentLoot {
             amounts: None,
+            room: None,
+            advice: None,
             decision: LootDecision::SkipLimit,
             skips: 1,
             max_skips: 1,
             attempts: 4,
             reads: 1,
         };
-        m.loot(Some(reading));
+        m.loot(Some(reading.clone()));
         m.loot(Some(reading));
         m.finish();
         let result = m.snapshot();

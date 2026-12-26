@@ -314,7 +314,7 @@ impl Runner {
     }
 
     pub fn latest_loot(&self) -> Option<crate::loot::OpponentLoot> {
-        *self.loot_reading.lock().unwrap()
+        self.loot_reading.lock().unwrap().clone()
     }
 
     pub fn storage_readings(&self) -> [Option<crate::storage::ResourceReading>; 3] {

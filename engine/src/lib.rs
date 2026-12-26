@@ -6,6 +6,7 @@ pub mod frames;
 pub mod loot;
 pub mod pipeline;
 pub mod runner;
+pub mod scouting;
 pub mod storage;
 pub mod strategy;
 pub mod tactics;
