@@ -18,6 +18,7 @@ const stages: Record<string, string> = {
   OpenBoxFirstTap: "开启宝箱", OpenBoxSkip: "跳过宝箱动画", OpenBoxSkipConfirm: "确认领取宝箱",
   LootCheck: "筛选对手", LootRetry: "重读战利品", LootSkip: "跳过对手", LootReadFailed: "未读清战利品",
   LootSkipLimit: "已达跳过上限", StorageReadFailed: "仓库读取失败", StorageFullStop: "三项已满仓",
+  BattleResultException: "恢复连接",
   ConnectionLostRetry: "重试游戏连接",
   ExceptionConfirmation: "恢复连接", OpenBoxContinue: "领取奖励",
   RequestFreeTroops: "请求免费援军", RequestFreeConfirm: "确认援军",

@@ -53,6 +53,52 @@ mod tests {
     use super::Strategy;
 
     #[test]
+    fn results_check_dialogs_before_direct_return_and_never_surrender() -> crate::Result<()> {
+        let nodes = crate::pipeline::load(include_str!("../../assets/pipeline/main.json"))?;
+        let order = nodes["WaitingEnd"]["next"].as_array().unwrap();
+        assert_eq!(order.last().unwrap(), "TryReturnHome");
+        assert_eq!(nodes["WaitingEnd"]["inverse"], true);
+        assert_eq!(nodes["BattleResultException"]["next"], "ExceptionConfirmation");
+        assert_eq!(nodes["TryReturnHome"]["next"].as_array().unwrap()[..3], order[..3]);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let runner = crate::Runner::connect(&root.join("assets"), crate::DeviceTarget::Headless, None)?;
+        // The return button behind the disconnect dialogs still matches at
+        // 0.906–0.999. Replay the actual priority order, without sending input.
+        for (file, expected) in [
+            ("0001-ExceptionConfirmation.png", "BattleResultException"),
+            ("0058-ConnectionLostEn.png", "BattleResultException"),
+            ("0065-BattleResultConnectionLost.png", "ConnectionLostRetry"),
+            ("0005-ReturnHome.png", "ReturnHome"),
+            ("0043-VictoryReturnHome.png", "ReturnHome"),
+            ("0041-BattleEndButton.png", "TryReturnHome"),
+            ("0053-BattleSpeedButton.png", "TryReturnHome"),
+            ("0054-BattleSpeedUsed.png", "TryReturnHome"),
+        ] {
+            let frame = std::fs::read(root.join("tests/fixtures/frames").join(file))?;
+            let mut selected = "TryReturnHome";
+            for node in &order[..order.len() - 1] {
+                let name = node.as_str().unwrap();
+                let trial = crate::trial::trial_node(
+                    runner.resource(),
+                    runner.tasker(),
+                    runner.bus(),
+                    name,
+                    &frame,
+                    None,
+                    None,
+                )?;
+                assert!(trial.error.is_none(), "{file} {}", trial.summary());
+                if trial.hit {
+                    selected = name;
+                    break;
+                }
+            }
+            assert_eq!(selected, expected, "{file}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn presets_keep_end_detection_first_and_deploy_each_category() {
         for strategy in [
             Strategy::SpellsFirst,

@@ -318,11 +318,23 @@
         "template": "Surrender",
         "roi": [20,483,218,107],
         "inverse": true,
-        "next": "TryReturnHome",
+        // 放弃按钮消失只说明可能正在结算。下一帧已出现回营时可省去一次空节点截图。
+        // 断线弹窗后的回营仍有 0.906～0.999 分，先排除弹窗；动画未结束则按原流程等候。
+        "pre_delay": 0,
+        "post_delay": 0,
+        "next": ["ConnectionLostRetry","BattleResultException","ReturnHome","TryReturnHome"],
+    },
+    "BattleResultException": {
+        // 结算页只检查居中的弹窗，避免在每次回营前全屏匹配所有异常模板。
+        "recognition": "TemplateMatch",
+        "template": "Exception",
+        "threshold": 0.9,
+        "roi": [260,182,790,345],
+        "next": "ExceptionConfirmation",
     },
 
     "TryReturnHome": {
-        "next": ["ConnectionLostRetry","ReturnHome","StarBonusClaim","RewardOkay","OpenBox","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue"],
+        "next": ["ConnectionLostRetry","BattleResultException","ReturnHome","StarBonusClaim","RewardOkay","OpenBox","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue"],
         "timeout": 1000,
         "on_error": "AttackLoop",
     },
