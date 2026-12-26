@@ -131,119 +131,187 @@ fn enlarged_crop(
 
 pub fn register(resource: &Resource) -> crate::Result<()> {
     let inspection = Arc::new(Mutex::new(Inspection::default()));
-    resource.register_custom_recognition("ArmyInspect", Box::new(FnRecognition::new(move |context, args| {
-        let param: Value = serde_json::from_str(args.param).ok()?;
-        let mode = param["mode"].as_str()?;
-        let card_id = param["card"]["id"].as_str().unwrap_or_default();
-        let single_space = matches!(card_id, "Unit/1_Archer" | "Spell/SpellSpeed");
-        let captured_siege = matches!(card_id, "Siege/BattleBlimp" | "Siege/BattleDrill" | "Siege/FlameFlinger");
-        let confidence = match mode {
-            "quantity" => 0.65,
-            "inspect" if card_id.starts_with("Squad/") => 0.75,
-            "init" | "used" | "empty" | "totals" => 0.8,
-            _ => 0.9,
-        };
-        let read = |roi, upscale: bool| {
-            let enlarged = upscale.then(|| enlarged_crop(args.image, roi)).flatten();
-            let roi = if enlarged.is_some() { [0,0,roi[2]*4,roi[3]*4] } else { roi };
-            let image = enlarged.as_ref().unwrap_or(args.image);
-            let result = context.run_recognition_direct("OCR", &json!({"roi":roi,"only_rec":mode == "inspect", "threshold":confidence}).to_string(), image).ok()??;
-            single_text(&result.detail, confidence).map(str::to_owned)
-        };
-        let read_counter = |group| {
-            let roi = counter(group);
-            read(roi, false).and_then(|text| ratio(&text))
-                .or_else(|| read(roi, true).and_then(|text| ratio(&text)))
-        };
-        let mut state = inspection.lock().ok()?;
-        if mode == "init" {
-            *state = Inspection { task: args.task_id, ..Default::default() };
-            for group in ["Unit", "Spell", "Siege"] {
-                let (_, max) = read_counter(group)?;
-                if max > match group { "Unit" => 500, "Spell" => 30, _ => 5 } { return None; }
-                state.capacity.insert(group.into(), max);
+    resource.register_custom_recognition(
+        "ArmyInspect",
+        Box::new(FnRecognition::new(move |context, args| {
+            let param: Value = serde_json::from_str(args.param).ok()?;
+            let mode = param["mode"].as_str()?;
+            let card_id = param["card"]["id"].as_str().unwrap_or_default();
+            let single_space = matches!(card_id, "Unit/1_Archer" | "Spell/SpellSpeed");
+            let captured_siege = matches!(
+                card_id,
+                "Siege/BattleBlimp" | "Siege/BattleDrill" | "Siege/FlameFlinger"
+            );
+            let confidence = match mode {
+                "quantity" => 0.65,
+                "inspect" if card_id.starts_with("Squad/") => 0.75,
+                "init" | "used" | "empty" | "totals" => 0.8,
+                _ => 0.9,
+            };
+            let read = |roi, upscale: bool| {
+                let enlarged = upscale.then(|| enlarged_crop(args.image, roi)).flatten();
+                let roi = if enlarged.is_some() {
+                    [0, 0, roi[2] * 4, roi[3] * 4]
+                } else {
+                    roi
+                };
+                let image = enlarged.as_ref().unwrap_or(args.image);
+                let result = context
+                    .run_recognition_direct(
+                        "OCR",
+                        &json!({"roi":roi,"only_rec":mode == "inspect", "threshold":confidence}).to_string(),
+                        image,
+                    )
+                    .ok()??;
+                single_text(&result.detail, confidence).map(str::to_owned)
+            };
+            let read_counter = |group| {
+                let roi = counter(group);
+                read(roi, false)
+                    .and_then(|text| ratio(&text))
+                    .or_else(|| read(roi, true).and_then(|text| ratio(&text)))
+            };
+            let mut state = inspection.lock().ok()?;
+            if mode == "init" {
+                *state = Inspection {
+                    task: args.task_id,
+                    ..Default::default()
+                };
+                for group in ["Unit", "Spell", "Siege"] {
+                    let (_, max) = read_counter(group)?;
+                    if max
+                        > match group {
+                            "Unit" => 500,
+                            "Spell" => 30,
+                            _ => 5,
+                        }
+                    {
+                        return None;
+                    }
+                    state.capacity.insert(group.into(), max);
+                }
+                return Some((*args.roi, "容量已读取".into()));
             }
-            return Some((*args.roi, "容量已读取".into()));
-        }
-        if mode == "used" || mode == "empty" {
-            let group = param["group"].as_str()?;
-            let (used, _) = read_counter(group)?;
-            return (if mode == "used" { used > 0 } else { used == 0 }).then(|| (*args.roi, used.to_string()));
-        }
-        if mode == "totals" {
-            if state.task != args.task_id { return None; }
-            for group in ["Unit", "Spell", "Siege"] {
+            if mode == "used" || mode == "empty" {
+                let group = param["group"].as_str()?;
                 let (used, _) = read_counter(group)?;
-                let expected = *state.planned.get(group).unwrap_or(&0);
-                if used != expected {
-                    eprintln!("配卡容量核对失败: {group} 读取 {used}，预期 {expected}");
+                return (if mode == "used" { used > 0 } else { used == 0 }).then(|| (*args.roi, used.to_string()));
+            }
+            if mode == "totals" {
+                if state.task != args.task_id {
+                    return None;
+                }
+                for group in ["Unit", "Spell", "Siege"] {
+                    let (used, _) = read_counter(group)?;
+                    let expected = *state.planned.get(group).unwrap_or(&0);
+                    if used != expected {
+                        eprintln!("配卡容量核对失败: {group} 读取 {used}，预期 {expected}");
+                        return None;
+                    }
+                }
+                return Some((*args.roi, "总容量核对通过".into()));
+            }
+            if mode == "ready" {
+                if state.task != args.task_id {
+                    return None;
+                }
+                let plan: ArmyPlan = serde_json::from_value(param["plan"].clone()).ok()?;
+                let mut totals = BTreeMap::<String, u32>::new();
+                for entry in plan.entries {
+                    let group = param["groups"][&entry.id].as_str()?.to_owned();
+                    let cost = *state.costs.get(&entry.id)?;
+                    let total = totals.entry(group).or_default();
+                    *total = total.checked_add(cost.checked_mul(entry.count)?)?;
+                }
+                if !totals
+                    .iter()
+                    .all(|(group, total)| state.capacity.get(group).is_some_and(|max| total <= max))
+                {
+                    return None;
+                }
+                state.planned = totals.clone();
+                return Some((*args.roi, json!({"used":totals,"capacity":state.capacity}).to_string()));
+            }
+            let card: ArmyCard = serde_json::from_value(param["card"].clone()).ok()?;
+            let templates = if mode == "inspect" {
+                vec![card.template.clone(), card.template.replace(".png", "-gray.png")]
+            } else if mode == "quantity" {
+                vec![card.current_template.clone()]
+            } else {
+                vec![card.template.clone()]
+            };
+            let roi = if mode == "quantity" {
+                match card.group.as_str() {
+                    "Unit" => [554, 193, 665, 113],
+                    "Spell" => [554, 368, 426, 115],
+                    _ => [993, 368, 226, 115],
+                }
+            } else {
+                [55, 440, 1175, 265]
+            };
+            let threshold = match mode {
+                "inspect" | "find" if captured_siege => 0.995,
+                "inspect" if single_space => 0.99,
+                "inspect" => 0.98,
+                _ => 0.95,
+            };
+            let result = context
+                .run_recognition_direct(
+                    "TemplateMatch",
+                    &json!({"template":templates,"roi":roi,"method":10001,"green_mask":true,"threshold":threshold})
+                        .to_string(),
+                    args.image,
+                )
+                .ok()??;
+            if !result.hit {
+                return None;
+            }
+            let bbox = result.box_rect;
+            if mode == "inspect" {
+                if state.task != args.task_id {
+                    return None;
+                }
+                let cost_roi = if card.id.starts_with("Squad/") {
+                    [bbox.x + 44, bbox.y + 88, 30, 25]
+                } else if card.group == "Siege" {
+                    [bbox.x + 94, bbox.y + 215, 27, 25]
+                } else if card.group == "Spell" {
+                    [bbox.x + 47, bbox.y + 86, 23, 27]
+                } else {
+                    [bbox.x + 37, bbox.y + 86, 46, 27]
+                };
+                // These cards have a fixed cost of one. The thin digit is often
+                // unreadable in the disabled picker, even when the card matches.
+                let cost: u32 = if single_space || captured_siege {
+                    1
+                } else {
+                    read(cost_roi, true)?.parse().ok()?
+                };
+                if cost == 0 || cost > 400 {
+                    return None;
+                }
+                eprintln!("配卡预检: {} 占用 {}", card.id, cost);
+                state.costs.insert(card.id.clone(), cost);
+            } else if mode == "quantity" {
+                let text = read([bbox.x, bbox.y, 43, 25], true)?;
+                let count = quantity(&text)?;
+                if count != param["count"].as_u64()? as u32 {
                     return None;
                 }
             }
-            return Some((*args.roi, "总容量核对通过".into()));
-        }
-        if mode == "ready" {
-            if state.task != args.task_id { return None; }
-            let plan: ArmyPlan = serde_json::from_value(param["plan"].clone()).ok()?;
-            let mut totals = BTreeMap::<String, u32>::new();
-            for entry in plan.entries {
-                let group = param["groups"][&entry.id].as_str()?.to_owned();
-                let cost = *state.costs.get(&entry.id)?;
-                let total = totals.entry(group).or_default();
-                *total = total.checked_add(cost.checked_mul(entry.count)?)?;
-            }
-            if !totals.iter().all(|(group, total)| state.capacity.get(group).is_some_and(|max| total <= max)) { return None; }
-            state.planned = totals.clone();
-            return Some((*args.roi, json!({"used":totals,"capacity":state.capacity}).to_string()));
-        }
-        let card: ArmyCard = serde_json::from_value(param["card"].clone()).ok()?;
-        let templates = if mode == "inspect" {
-            vec![card.template.clone(), card.template.replace(".png", "-gray.png")]
-        } else if mode == "quantity" { vec![card.current_template.clone()] }
-        else { vec![card.template.clone()] };
-        let roi = if mode == "quantity" {
-            match card.group.as_str() { "Unit" => [554,193,665,113], "Spell" => [554,368,426,115], _ => [993,368,226,115] }
-        } else { [55,440,1175,265] };
-        let threshold = match mode {
-            "inspect" | "find" if captured_siege => 0.995,
-            "inspect" if single_space => 0.99,
-            "inspect" => 0.98,
-            _ => 0.95,
-        };
-        let result = context.run_recognition_direct("TemplateMatch", &json!({"template":templates,"roi":roi,"method":10001,"green_mask":true,"threshold":threshold}).to_string(), args.image).ok()??;
-        if !result.hit { return None; }
-        let bbox = result.box_rect;
-        if mode == "inspect" {
-            if state.task != args.task_id { return None; }
-            let cost_roi = if card.id.starts_with("Squad/") {
-                [bbox.x + 44, bbox.y + 88, 30, 25]
-            } else if card.group == "Siege" {
-                [bbox.x + 94, bbox.y + 215, 27, 25]
-            } else if card.group == "Spell" {
-                [bbox.x + 47, bbox.y + 86, 23, 27]
+            let target = if mode == "find" {
+                maa_framework::common::Rect {
+                    x: bbox.x + bbox.width / 2 - 2,
+                    y: bbox.y + bbox.height / 2 - 2,
+                    width: 4,
+                    height: 4,
+                }
             } else {
-                [bbox.x + 37, bbox.y + 86, 46, 27]
+                bbox
             };
-            // These cards have a fixed cost of one. The thin digit is often
-            // unreadable in the disabled picker, even when the card matches.
-            let cost: u32 = if single_space || captured_siege {
-                1
-            } else {
-                read(cost_roi, true)?.parse().ok()?
-            };
-            if cost == 0 || cost > 400 { return None; }
-            eprintln!("配卡预检: {} 占用 {}", card.id, cost);
-            state.costs.insert(card.id.clone(), cost);
-        } else if mode == "quantity" {
-            let text = read([bbox.x,bbox.y,43,25], true)?;
-            let count = quantity(&text)?;
-            if count != param["count"].as_u64()? as u32 { return None; }
-        }
-        let target = if mode == "find" {
-            maa_framework::common::Rect { x: bbox.x + bbox.width/2 - 2, y: bbox.y + bbox.height/2 - 2, width: 4, height: 4 }
-        } else { bbox };
-        Some((target, json!({"card":card.id}).to_string()))
-    })))?;
+            Some((target, json!({"card":card.id}).to_string()))
+        })),
+    )?;
     Ok(())
 }
 
@@ -518,7 +586,12 @@ mod tests {
     fn squad_uses_troop_capacity_and_slots() {
         let cards = serde_json::from_str::<Vec<ArmyCard>>(include_str!("../../assets/army.json")).unwrap();
         let id = "Squad/BarchSquad";
-        let plan = ArmyPlan { entries: vec![ArmyEntry { id: id.into(), count: 1 }] };
+        let plan = ArmyPlan {
+            entries: vec![ArmyEntry {
+                id: id.into(),
+                count: 1,
+            }],
+        };
         let nodes = pipeline(&plan, &cards).unwrap();
         assert_eq!(nodes["ArmyReady"]["custom_recognition_param"]["groups"][id], "Unit");
         assert_eq!(nodes["ArmyAdd_Unit_0_0"]["custom_recognition_param"]["card"]["id"], id);
@@ -548,7 +621,10 @@ mod tests {
             }
         }
         assert_eq!(nodes["ArmyReadCurrent"]["on_error"], "ArmyFailed");
-        assert_eq!(nodes["ArmyApply"]["next"], json!(["ArmyReload", "ArmyOverview", "ArmyEditFromBattle", "ArmyOpenBattle"]));
+        assert_eq!(
+            nodes["ArmyApply"]["next"],
+            json!(["ArmyReload", "ArmyOverview", "ArmyEditFromBattle", "ArmyOpenBattle"])
+        );
         assert_eq!(nodes["ArmyApply"]["on_error"], "ArmyReadNotReady");
     }
 
@@ -558,12 +634,37 @@ mod tests {
         let runner = crate::Runner::connect(&assets, crate::DeviceTarget::Headless, None).unwrap();
         runner.resource().override_pipeline_json(&read_pipeline(&[])).unwrap();
         for (node, image, expected) in [
-            ("ArmyOpenBattle", include_bytes!("../../tests/fixtures/army/village-compact.png").as_slice(), true),
-            ("ArmyEditFromBattle", include_bytes!("../../tests/fixtures/army/battle-menu.png").as_slice(), true),
-            ("ArmyOverview", include_bytes!("../../tests/fixtures/army/edit-overview.png").as_slice(), true),
-            ("ArmyEditFromBattle", include_bytes!("../../tests/fixtures/army/village-compact.png").as_slice(), false),
+            (
+                "ArmyOpenBattle",
+                include_bytes!("../../tests/fixtures/army/village-compact.png").as_slice(),
+                true,
+            ),
+            (
+                "ArmyEditFromBattle",
+                include_bytes!("../../tests/fixtures/army/battle-menu.png").as_slice(),
+                true,
+            ),
+            (
+                "ArmyOverview",
+                include_bytes!("../../tests/fixtures/army/edit-overview.png").as_slice(),
+                true,
+            ),
+            (
+                "ArmyEditFromBattle",
+                include_bytes!("../../tests/fixtures/army/village-compact.png").as_slice(),
+                false,
+            ),
         ] {
-            let trial = crate::trial::trial_node(runner.resource(), runner.tasker(), runner.bus(), node, image, None, None).unwrap();
+            let trial = crate::trial::trial_node(
+                runner.resource(),
+                runner.tasker(),
+                runner.bus(),
+                node,
+                image,
+                None,
+                None,
+            )
+            .unwrap();
             assert_eq!(trial.hit, expected, "{}", trial.summary());
             eprintln!("{}", trial.summary());
         }
@@ -574,15 +675,32 @@ mod tests {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
         let cards: Vec<ArmyCard> = serde_json::from_str(include_str!("../../assets/army.json")).unwrap();
         let runner = crate::Runner::connect(&assets, crate::DeviceTarget::Headless, None).unwrap();
-        runner.resource().override_pipeline_json(&read_pipeline(&cards)).unwrap();
+        runner
+            .resource()
+            .override_pipeline_json(&read_pipeline(&cards))
+            .unwrap();
         let trial = crate::trial::trial_node(
-            runner.resource(), runner.tasker(), runner.bus(), "ArmyReadCurrent",
-            include_bytes!("../../tests/fixtures/army/edit-overview.png"), None, None,
-        ).unwrap();
+            runner.resource(),
+            runner.tasker(),
+            runner.bus(),
+            "ArmyReadCurrent",
+            include_bytes!("../../tests/fixtures/army/edit-overview.png"),
+            None,
+            None,
+        )
+        .unwrap();
         assert!(trial.hit, "{}", trial.summary());
         let plan = runner.take_read_army().unwrap();
         for (group, expected) in [("Unit/", 17), ("Spell/", 11), ("Siege/", 3)] {
-            assert_eq!(plan.entries.iter().filter(|e| e.id.starts_with(group)).map(|e| e.count).sum::<u32>(), expected, "{plan:?}");
+            assert_eq!(
+                plan.entries
+                    .iter()
+                    .filter(|e| e.id.starts_with(group))
+                    .map(|e| e.count)
+                    .sum::<u32>(),
+                expected,
+                "{plan:?}"
+            );
         }
         eprintln!("读取结果: {plan:?}");
     }

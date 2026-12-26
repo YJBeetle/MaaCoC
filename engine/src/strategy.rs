@@ -100,12 +100,20 @@ mod tests {
         assert_eq!(data["BattleReady"]["next"], "SpreadZoom");
         assert_eq!(data["FindUnit"]["next"], "SpreadUnit1");
         assert_eq!(data["FindSpell"]["next"], "SpreadSpell1");
-        for preset in [Strategy::SpellsFirst, Strategy::UnitsFirst, Strategy::LeftSpread, Strategy::AirProbe] {
+        for preset in [
+            Strategy::SpellsFirst,
+            Strategy::UnitsFirst,
+            Strategy::LeftSpread,
+            Strategy::AirProbe,
+        ] {
             let nodes = preset.pipeline_override();
             assert_eq!(nodes["FindNext"]["next"], "SpreadZoom");
             assert_eq!(nodes["BattleReady"]["next"], "SpreadZoom");
             // Camera preparation belongs only to the opening, never Deploy's loop.
-            assert!(!nodes["Deploy"]["next"].as_array().unwrap().contains(&serde_json::json!("SpreadZoom")));
+            assert!(!nodes["Deploy"]["next"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("SpreadZoom")));
         }
         let nodes: serde_json::Value =
             serde_json::from_str(include_str!("../../assets/pipeline/left-spread.json")).unwrap();

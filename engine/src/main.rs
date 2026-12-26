@@ -215,12 +215,14 @@ fn battle(assets: &Path, args: &[String], preferred: Option<&str>) -> Result<(),
         None => Strategy::default(),
     };
     let tactics: maacoc_engine::tactics::Tactics = match args.iter().position(|a| a == "--tactics") {
-        Some(i) => serde_json::from_str(&std::fs::read_to_string(args.get(i+1).ok_or("--tactics 缺少配置文件")?)?)?,
+        Some(i) => serde_json::from_str(&std::fs::read_to_string(
+            args.get(i + 1).ok_or("--tactics 缺少配置文件")?,
+        )?)?,
         None => Default::default(),
     };
     tactics.validate()?;
     let loot: maacoc_engine::loot::LootFilter = match args.iter().position(|a| a == "--loot") {
-        Some(i) => serde_json::from_str(&std::fs::read_to_string(args.get(i+1).ok_or("--loot 缺少配置文件")?)?)?,
+        Some(i) => serde_json::from_str(&std::fs::read_to_string(args.get(i + 1).ok_or("--loot 缺少配置文件")?)?)?,
         None => Default::default(),
     };
     let mut runner = Runner::connect(assets, DeviceTarget::Adb, preferred)?;
@@ -229,7 +231,13 @@ fn battle(assets: &Path, args: &[String], preferred: Option<&str>) -> Result<(),
         runner.set_debug_mode(true)?;
     }
     println!("{} 资源就绪，投递任务 {entry}", runner.label);
-    runner.start_farming_with_tactics(entry, strategy, !args.iter().any(|a| a == "--keep-farming"), &loot, &tactics)?;
+    runner.start_farming_with_tactics(
+        entry,
+        strategy,
+        !args.iter().any(|a| a == "--keep-farming"),
+        &loot,
+        &tactics,
+    )?;
 
     let deadline = Instant::now() + Duration::from_secs_f64(minutes * 60.0);
     let mut total = 0usize;
