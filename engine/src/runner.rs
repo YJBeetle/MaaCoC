@@ -712,14 +712,13 @@ impl Runner {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        adb_online, agent_dir, select_device, AdbDevice, Controller, DeviceTarget, MaaStatus, Runner, ScreenSize,
-    };
+    #[cfg(unix)]
+    use super::adb_online;
+    use super::{agent_dir, select_device, AdbDevice, Controller, DeviceTarget, MaaStatus, Runner, ScreenSize};
     use maa_framework::custom_controller::CustomControllerCallback;
-    use std::{
-        path::Path,
-        time::{Duration, Instant},
-    };
+    #[cfg(unix)]
+    use std::time::Instant;
+    use std::{path::Path, time::Duration};
 
     struct TestPreview;
 
