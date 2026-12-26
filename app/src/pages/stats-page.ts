@@ -1,6 +1,7 @@
 import type { MetricsSnapshot, Status } from "../api";
 import { el } from "../dom";
 import "./stats-page.css";
+import { sessionTrend } from "./session-trend.ts";
 
 const number = new Intl.NumberFormat("zh-CN");
 const signed = new Intl.NumberFormat("zh-CN", { signDisplay: "exceptZero", maximumFractionDigits: 0 });
@@ -140,6 +141,34 @@ function strategyReport(history: MetricsSnapshot[]) {
   return content;
 }
 
+function sessionReport(history: MetricsSnapshot[], select: (id: number) => void) {
+  const points = sessionTrend(history);
+  if (!points.length) return el("p", { text: "结束一次挂机后显示场次趋势。" });
+  const table = tableHead(["开始时间", "投放策略", "金币 / 时", "圣水 / 时", "黑油 / 时"]);
+  const body = table.createTBody();
+  for (const { run, rates, widths } of points.reverse()) {
+    const row = body.insertRow();
+    const heading = el("th", { scope: "row" });
+    const jump = el("button", { type: "button", text: hourTime.format(run.startedAtMs), title: "查看场次详情" });
+    jump.addEventListener("click", () => select(run.startedAtMs!));
+    heading.append(jump);
+    row.append(heading);
+    row.insertCell().textContent = strategyName(run);
+    rates.forEach((rate, i) => gainCell(row, rate, widths[i]));
+  }
+  return table;
+}
+
+function gainCell(row: HTMLTableRowElement, net: number | null, width: number) {
+  const cell = row.insertCell();
+  cell.textContent = net == null ? empty : signed.format(net);
+  if (net) {
+    const bar = el("span", { class: net < 0 ? "report-loss" : "report-gain", "aria-hidden": "true" });
+    bar.style.width = width + "%";
+    cell.append(bar);
+  }
+}
+
 function hourlyReport(hours: NonNullable<MetricsSnapshot["hourly"]>) {
   if (!hours.length) return el("p", { text: "取得两次有效仓库读数后显示小时趋势。" });
   const peaks = [0, 1, 2].map(i => Math.max(1, ...hours.map(h => Math.abs(h.net[i] ?? 0))));
@@ -148,15 +177,7 @@ function hourlyReport(hours: NonNullable<MetricsSnapshot["hourly"]>) {
   for (const hour of [...hours].reverse()) {
     const row = body.insertRow();
     row.append(el("th", { text: hourTime.format(hour.hourMs), scope: "row" }));
-    hour.net.forEach((net, i) => {
-      const cell = row.insertCell();
-      cell.textContent = net == null ? empty : signed.format(net);
-      if (net) {
-        const bar = el("span", { class: net < 0 ? "report-loss" : "report-gain", "aria-hidden": "true" });
-        bar.style.width = `${Math.abs(net) / peaks[i] * 100}%`;
-        cell.append(bar);
-      }
-    });
+    hour.net.forEach((net, i) => gainCell(row, net, Math.abs(net ?? 0) / peaks[i] * 100));
   }
   return table;
 }
@@ -175,6 +196,7 @@ export class StatsPage {
   private lastState?: ReportState;
   private readonly picker = el("select", { "aria-label": "查看挂机场次" });
   private readonly historyWarning = el("p", { class: "report-warning", role: "status" });
+  private readonly sessions = el("div", { class: "report-scroll report-hourly report-sessions" });
   private readonly strategies = el("div", { class: "report-scroll report-strategies" });
   private readonly daily = el("div", { class: "report-scroll report-daily" });
   private readonly hourly = el("div", { class: "report-scroll report-hourly" });
@@ -196,7 +218,10 @@ export class StatsPage {
     const trend = el("section", { class: "card bordered report-block" });
     trend.append(el("h3", { text: "每小时净收益趋势" }), this.hourly,
       el("p", { text: "同列条长按本场最大绝对变化缩放。相邻读数之差计入后一次读取所在时段，保留最近 48 个有数据的时段。" }));
-    this.element.prepend(header, this.historyWarning, daily, compare);
+    const sessions = el("details", { class: "card bordered report-block" });
+    sessions.append(el("summary", { text: "最近 12 场收益趋势" }), this.sessions,
+      el("p", { text: "点击开始时间切换场次。每种资源按有效观测时间折算，少于 1 分钟显示横线。条长按各列最大绝对值缩放。" }));
+    this.element.prepend(header, this.historyWarning, sessions, daily, compare);
     const resources = el("section", { class: "card bordered report-resources" });
     const table = el("table");
     table.createCaption().textContent = "仓库变化";
@@ -245,6 +270,11 @@ export class StatsPage {
         ...older.map(run => new Option(`${sessionTime.format(run.startedAtMs)} · ${run.battles} 局`, String(run.startedAtMs))));
       this.picker.hidden = !latest;
       this.picker.value = older.some(run => String(run.startedAtMs) === previous) ? previous : "";
+      this.sessions.replaceChildren(sessionReport(history, id => {
+        this.picker.value = id === latest?.startedAtMs ? "" : String(id);
+        this.picker.dispatchEvent(new Event("change"));
+        this.picker.focus();
+      }));
       this.daily.replaceChildren(dailyReport(history));
       this.strategies.replaceChildren(strategyReport(history));
     }
