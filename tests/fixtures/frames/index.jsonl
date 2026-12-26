@@ -108,3 +108,8 @@
 {"file":"0043-VictoryReturnHome.png","node":"StarBonusClaim","width":1280,"height":720,"label":"回营按钮不应触发胜利之星领取","expected_hit":false}
 {"file":"0027-BoxClaimReward.png","node":"StarBonusClaim","width":1280,"height":720,"label":"普通宝箱领取入口不应触发胜利之星领取","expected_hit":false}
 {"file":"0064-ChestSnackContinue.png","node":"StarBonusClaim","width":1280,"height":720,"label":"宝箱奖励继续按钮不应触发胜利之星领取","expected_hit":false}
+{"file":"0067-ChestRemaining.png","node":"OpenBoxRemaining","width":1280,"height":720,"label":"无跳过按钮时继续开箱","expected_hit":true}
+{"file":"0061-ChestSkipConfirm.png","node":"OpenBoxRemaining","width":1280,"height":720,"label":"确认框、奖励、村庄和战斗不可触发开箱","expected_hit":false}
+{"file":"0064-ChestSnackContinue.png","node":"OpenBoxRemaining","width":1280,"height":720,"label":"确认框、奖励、村庄和战斗不可触发开箱","expected_hit":false}
+{"file":"0040-VillageAttackStart.png","node":"OpenBoxRemaining","width":1280,"height":720,"label":"确认框、奖励、村庄和战斗不可触发开箱","expected_hit":false}
+{"file":"0041-BattleEndButton.png","node":"OpenBoxRemaining","width":1280,"height":720,"label":"确认框、奖励、村庄和战斗不可触发开箱","expected_hit":false}

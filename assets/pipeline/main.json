@@ -29,6 +29,7 @@
             "OpenBoxSkip",
             "OpenBoxFirstTap",
             "OpenBoxContinue",
+            "OpenBoxRemaining",
             "OpenBoxTap",
             "CloseDialog",
         ],
@@ -352,7 +353,7 @@
     },
 
     "TryReturnHome": {
-        "next": ["ConnectionLostRetry","BattleResultException","ReturnHome","StarBonusClaim","RewardOkay","OpenBox","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue"],
+        "next": ["ConnectionLostRetry","BattleResultException","ReturnHome","StarBonusClaim","RewardOkay","OpenBox","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue","OpenBoxRemaining"],
         "timeout": 1000,
         "on_error": "AttackLoop",
     },
@@ -363,7 +364,7 @@
         "roi": [528,546,228,139],
         "threshold": 0.8,
         "action": "Click",
-        "next": ["ConnectionLostRetry","StarBonusClaim","RewardOkay","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue","AttackStart"],
+        "next": ["ConnectionLostRetry","StarBonusClaim","RewardOkay","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue","OpenBoxRemaining","AttackStart"],
         "timeout": 10000,
         "on_error": "AttackLoop",
     },
@@ -378,7 +379,7 @@
         "action": "Click",
         // 奖励飞入宝库时会短暂露出村庄。先等后续宝箱，避免在动画中开始查仓。
         "post_delay": 1000,
-        "next": ["ConnectionLostRetry","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue","OpenBoxTap","OpenBox"],
+        "next": ["ConnectionLostRetry","OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue","OpenBoxRemaining","OpenBoxTap","OpenBox"],
         "timeout": 8000,
         "on_error": "AttackLoop",
     },
@@ -398,7 +399,7 @@
         "roi": [500,546,300,139],
         "threshold": 0.8,
         "action": "Click",
-        "next": ["OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxTap","OpenBoxContinue"],
+        "next": ["OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue","OpenBoxRemaining","OpenBoxTap"],
         "on_error": "AttackLoop",
     },
     "OpenBoxFirstTap": {
@@ -412,8 +413,23 @@
         "action": "Click",
         "target": [590,310,90,100],
         "post_delay": 1000,
-        "next": ["OpenBoxSkipConfirm","OpenBoxSkip"],
+        "next": ["OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxContinue","OpenBoxRemaining"],
         "timeout": 5000,
+        "on_error": "AttackLoop",
+    },
+    // 跳过按钮有时延迟出现。最右侧擀面杖仍亮时，每次重新识别后再点一次宝箱。
+    "OpenBoxRemaining": {
+        "focus": "继续开箱",
+        "recognition": "TemplateMatch",
+        "template": "OpenBoxRemaining.png",
+        "method": 1,
+        "roi": [680,545,86,90],
+        "threshold": 0.035,
+        "action": "Click",
+        "target": [590,310,90,100],
+        "post_delay": 1200,
+        "next": ["OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxContinue","OpenBoxRemaining"],
+        "timeout": 3000,
         "on_error": "AttackLoop",
     },
     "OpenBoxSkip": {
@@ -448,7 +464,7 @@
         "threshold": 0.8,
         "action": "Click",
         "target": [525,290,214,200],
-        "next": ["OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxTap","OpenBoxContinue"],
+        "next": ["OpenBoxSkipConfirm","OpenBoxSkip","OpenBoxFirstTap","OpenBoxContinue","OpenBoxRemaining","OpenBoxTap"],
         "on_error": "AttackLoop",
     },
     "OpenBoxContinue": {

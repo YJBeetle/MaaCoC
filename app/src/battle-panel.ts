@@ -16,7 +16,7 @@ const stages: Record<string, string> = {
   RewardOkay: "领取奖励", StarBonusClaim: "领取胜利之星奖励", OpenBox: "领取奖励",
   Surrender: "结束战斗", SurrenderConfirmation: "结束战斗", TryReturnHome: "返回村庄",
   Exception: "恢复连接", OpenBoxTap: "领取奖励", CloseDialog: "关闭弹窗",
-  OpenBoxFirstTap: "开启宝箱", OpenBoxSkip: "跳过宝箱动画", OpenBoxSkipConfirm: "确认领取宝箱",
+  OpenBoxFirstTap: "开启宝箱", OpenBoxRemaining: "继续开箱", OpenBoxSkip: "跳过宝箱动画", OpenBoxSkipConfirm: "确认领取宝箱",
   LootCheck: "筛选对手", LootRetry: "重读战利品", LootSkip: "跳过对手", LootReadFailed: "未读清战利品",
   LootSkipLimit: "已达跳过上限", StorageReadFailed: "仓库读取失败", StorageFullStop: "三项已满仓",
   BattleResultException: "恢复连接",

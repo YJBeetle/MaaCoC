@@ -457,6 +457,25 @@ mod tests {
     }
 
     #[test]
+    fn chest_progress_is_a_fallback_after_skip_and_continue() {
+        let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
+        for entry in [
+            "AttackLoop",
+            "ReturnHome",
+            "TryReturnHome",
+            "OpenBoxFirstTap",
+            "OpenBoxRemaining",
+        ] {
+            let node = doc.node(entry).unwrap();
+            let next = node["next"].as_array().unwrap();
+            let position = |name: &str| next.iter().position(|value| value == name).unwrap();
+            for action in ["OpenBoxSkipConfirm", "OpenBoxSkip", "OpenBoxContinue"] {
+                assert!(position(action) < position("OpenBoxRemaining"));
+            }
+        }
+    }
+
+    #[test]
     fn resuming_a_battle_never_falls_through_to_surrender() {
         let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
         let node = doc.node("AttackLoop").unwrap();
