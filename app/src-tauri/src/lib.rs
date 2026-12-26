@@ -4,16 +4,21 @@
 //! everything that matters is either unit-tested in Rust or verifiable in a
 //! browser against the same commands.
 
+mod metrics;
 mod run_log;
+mod watchdog;
+mod worker;
+
+pub use worker::AppState;
 
 use base64::Engine as _;
-use maacoc_engine::{frames::FrameStore, DeviceTarget, NodeEvent, Runner, Strategy};
+use maacoc_engine::{frames::FrameStore, NodeEvent, Runner, Strategy};
 use run_log::RunLog;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::VecDeque,
     path::PathBuf,
-    sync::Mutex,
+    thread,
     time::{Duration, Instant},
 };
 use tauri::{path::BaseDirectory, AppHandle, Manager, Runtime, State};
@@ -44,12 +49,12 @@ fn deserialize_preferred_device<'de, D>(deserializer: D) -> Result<Option<String
 where
     D: serde::Deserializer<'de>,
 {
-    Ok(Option::<String>::deserialize(deserializer)?.map(|value| {
-        match value.rsplit_once(" · ") {
+    Ok(
+        Option::<String>::deserialize(deserializer)?.map(|value| match value.rsplit_once(" · ") {
             Some((_, address)) if !address.is_empty() => address.to_owned(),
             _ => value,
-        }
-    }))
+        }),
+    )
 }
 
 impl Default for Settings {
@@ -85,6 +90,10 @@ pub enum Phase {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
+    pub task_kind: Option<TaskKind>,
+    pub connection_failures: u8,
+    pub metrics: metrics::MetricsSnapshot,
+    pub watchdog_warning: Option<String>,
     pub phase: Phase,
     pub detail: String,
     /// A task can fail while its device connection remains usable.
@@ -114,7 +123,20 @@ pub struct Frame {
     pub landscape: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskKind {
+    Farming,
+    ReadArmy,
+    ApplyArmy,
+}
+
 struct Inner {
+    task: Option<TaskKind>,
+    metrics: metrics::Metrics,
+    watchdog: watchdog::Watchdog,
+    pending: VecDeque<NodeEvent>,
+    clear_ui_events: bool,
     runner: Option<Runner>,
     settings: Settings,
     recorder: Option<FrameStore>,
@@ -123,13 +145,14 @@ struct Inner {
     run_log: Option<RunLog>,
     events: VecDeque<NodeEvent>,
     started: Option<Instant>,
-    battles: usize,
+
     phase: Phase,
     detail: String,
     task_error: String,
     panel: String,
     last_connection_check: Option<Instant>,
-    retiring: Vec<std::thread::JoinHandle<()>>,
+    probe: Option<thread::JoinHandle<bool>>,
+    connection_failures: u8,
 }
 
 impl Inner {
@@ -149,31 +172,68 @@ pub struct Paths {
     pub log_dir: String,
 }
 
-pub struct AppState {
-    inner: Mutex<Inner>,
-}
-
-impl AppState {
+impl Inner {
     fn new(settings: Settings, log_dir: String) -> Self {
         Self {
-            inner: Mutex::new(Inner {
-                runner: None,
-                settings,
-                recorder: None,
-                last_reco: 0,
-                log_dir,
-                run_log: None,
-                events: VecDeque::new(),
-                started: None,
-                battles: 0,
-                phase: Phase::Idle,
-                detail: String::new(),
-                task_error: String::new(),
-                panel: String::new(),
-                last_connection_check: None,
-                retiring: Vec::new(),
-            }),
+            runner: None,
+            settings,
+            recorder: None,
+            last_reco: 0,
+            log_dir,
+            run_log: None,
+            events: VecDeque::new(),
+            started: None,
+            phase: Phase::Idle,
+            detail: String::new(),
+            task_error: String::new(),
+            panel: String::new(),
+            last_connection_check: None,
+            probe: None,
+            connection_failures: 0,
+            task: None,
+            metrics: Default::default(),
+            watchdog: Default::default(),
+            pending: VecDeque::new(),
+            clear_ui_events: false,
         }
+    }
+
+    fn started(&mut self, kind: TaskKind) {
+        self.task = Some(kind);
+        // Never show a previous full-storage or army success after a manual stop.
+        self.detail = self
+            .runner
+            .as_ref()
+            .map(|runner| runner.label.clone())
+            .unwrap_or_default();
+        self.phase = Phase::Running;
+        self.task_error.clear();
+        self.started = Some(Instant::now());
+        self.events.clear();
+        self.pending.clear();
+        self.clear_ui_events = true;
+        self.last_reco = 0;
+        if kind == TaskKind::Farming {
+            self.metrics.start();
+            self.watchdog = Default::default();
+        }
+    }
+
+    fn ended(&mut self) {
+        if self.task.take() == Some(TaskKind::Farming) {
+            self.metrics.finish();
+        }
+        self.started = None;
+    }
+
+    fn ready(&self) -> Result<&Runner, String> {
+        if self.connection_failures > 0 {
+            return Err("设备连接异常，正在重试".into());
+        }
+        if self.phase == Phase::Running {
+            return Err("请先停止当前流程".into());
+        }
+        self.runner.as_ref().ok_or_else(|| "请先连接手机".into())
     }
 }
 
@@ -228,7 +288,9 @@ fn configure_recognition_images(runner: &Runner, settings: &Settings) -> Result<
         return Ok(());
     }
     Runner::set_reco_cache_limit(4).map_err(|e| e.to_string())?;
-    runner.set_debug_mode(settings.record_frames || settings.overlay_hits).map_err(|e| e.to_string())
+    runner
+        .set_debug_mode(settings.record_frames || settings.overlay_hits)
+        .map_err(|e| e.to_string())
 }
 
 fn apply_recording<R: Runtime>(inner: &mut Inner, app: &AppHandle<R>) -> Result<(), String> {
@@ -246,16 +308,19 @@ fn apply_recording<R: Runtime>(inner: &mut Inner, app: &AppHandle<R>) -> Result<
 
 #[tauri::command]
 async fn settings(state: State<'_, AppState>) -> Result<Settings, String> {
-    Ok(state.inner.lock().unwrap().settings.clone())
+    state.request(|inner| Ok(inner.settings.clone())).await
 }
 
 /// Where the app keeps its own files, for the 关于 panel and for bug reports.
 #[tauri::command]
 async fn paths(state: State<'_, AppState>) -> Result<Paths, String> {
-    let inner = state.inner.lock().unwrap();
-    Ok(Paths {
-        log_dir: inner.log_dir.clone(),
-    })
+    state
+        .request(|inner| {
+            Ok(Paths {
+                log_dir: inner.log_dir.clone(),
+            })
+        })
+        .await
 }
 
 #[tauri::command]
@@ -264,18 +329,35 @@ async fn save_settings<R: Runtime>(
     state: State<'_, AppState>,
     next: Settings,
 ) -> Result<Settings, String> {
+    state.request(move |inner| persist_settings(inner, &app, next)).await
+}
+
+fn persist_settings<R: Runtime>(inner: &mut Inner, app: &AppHandle<R>, next: Settings) -> Result<Settings, String> {
     next.loot_filter.validate().map_err(|e| e.to_string())?;
     next.tactics.validate().map_err(|e| e.to_string())?;
     if !next.army.entries.is_empty() {
-        next.army.validate(&read_army_cards(&app)?).map_err(|e| e.to_string())?;
+        next.army.validate(&read_army_cards(app)?).map_err(|e| e.to_string())?;
     }
-    {
-        let mut inner = state.inner.lock().unwrap();
-        inner.settings = next.clone();
-        apply_recording(&mut inner, &app)?;
+    let path = settings_file(app)?;
+    let json = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
+    let previous = std::mem::replace(&mut inner.settings, next.clone());
+    let recording_changed = next.record_frames != previous.record_frames || next.overlay_hits != previous.overlay_hits;
+    let result = (|| {
+        if recording_changed {
+            apply_recording(inner, app)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, json)
+            .and_then(|_| std::fs::rename(tmp, path))
+            .map_err(|e| e.to_string())
+    })();
+    if let Err(err) = result {
+        inner.settings = previous;
+        if recording_changed {
+            apply_recording(inner, app)?;
+        }
+        return Err(err);
     }
-    let path = settings_file(&app)?;
-    std::fs::write(path, serde_json::to_string_pretty(&next).unwrap()).map_err(|e| e.to_string())?;
     Ok(next)
 }
 
@@ -294,11 +376,12 @@ async fn devices() -> Result<Vec<DeviceItem>, String> {
 /// Pipeline node names, for the entry selector. Empty until resources load.
 #[tauri::command]
 async fn nodes(state: State<'_, AppState>) -> Result<Vec<String>, String> {
-    let inner = state.inner.lock().unwrap();
-    match inner.runner.as_ref().map(|r| r.resource().node_list()) {
-        Some(list) => list.map_err(|e| e.to_string()),
-        None => Ok(Vec::new()),
-    }
+    state
+        .request(|inner| match inner.runner.as_ref().map(|r| r.resource().node_list()) {
+            Some(list) => list.map_err(|e| e.to_string()),
+            None => Ok(Vec::new()),
+        })
+        .await
 }
 
 fn read_army_cards<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<maacoc_engine::army::ArmyCard>, String> {
@@ -324,112 +407,103 @@ async fn army_cards<R: Runtime>(app: AppHandle<R>) -> Result<Vec<maacoc_engine::
 #[tauri::command]
 async fn read_army<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Result<Status, String> {
     let cards = read_army_cards(&app)?;
-    let mut inner = state.inner.lock().unwrap();
-    let runner = inner.runner.as_ref().ok_or("请先连接手机")?;
-    configure_recognition_images(runner, &inner.settings)?;
-    runner.start_read_army(&cards).map_err(|e| e.to_string())?;
-    inner.phase = Phase::Running;
-    inner.task_error.clear();
-    inner.started = Some(Instant::now());
-    inner.events.clear();
-    inner.last_reco = 0;
-    Ok(status_of(&inner))
+    state
+        .request(move |inner| {
+            let runner = inner.ready()?;
+            configure_recognition_images(runner, &inner.settings)?;
+            runner.start_read_army(&cards).map_err(|e| e.to_string())?;
+            inner.started(TaskKind::ReadArmy);
+            Ok(status_of(inner))
+        })
+        .await
 }
 
 #[tauri::command]
 async fn read_army_result<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Result<Settings, String> {
-    let next = {
-        let inner = state.inner.lock().unwrap();
-        if inner.detail != "已读取手机卡组" {
-            return Err("读取卡组尚未成功".into());
-        }
-        let runner = inner.runner.as_ref().ok_or("手机已断开")?;
-        if runner.running() {
-            return Err("读取尚未结束".into());
-        }
-        let mut next = inner.settings.clone();
-        next.army = runner.take_read_army().ok_or("没有读取结果")?;
-        next
-    };
-    save_settings(app, state, next).await
+    state
+        .request(move |inner| {
+            if inner.detail != "已读取手机卡组" {
+                return Err("读取卡组尚未成功".into());
+            }
+            // The result is already local. A transient probe failure must not
+            // discard a completed read or force another phone operation.
+            let runner = inner.runner.as_ref().ok_or("手机已断开")?;
+            let mut next = inner.settings.clone();
+            next.army = runner.take_read_army().ok_or("没有读取结果")?;
+            persist_settings(inner, &app, next)
+        })
+        .await
 }
 
 #[tauri::command]
 async fn apply_army<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Result<Status, String> {
     let cards = read_army_cards(&app)?;
-    let mut inner = state.inner.lock().unwrap();
-    let runner = inner.runner.as_ref().ok_or("请先连接手机")?;
-    configure_recognition_images(runner, &inner.settings)?;
-    runner
-        .start_army(&inner.settings.army, &cards)
-        .map_err(|e| e.to_string())?;
-    inner.phase = Phase::Running;
-    inner.task_error.clear();
-    inner.started = Some(Instant::now());
-    inner.events.clear();
-    inner.last_reco = 0;
-    Ok(status_of(&inner))
+    state
+        .request(move |inner| {
+            let runner = inner.ready()?;
+            configure_recognition_images(runner, &inner.settings)?;
+            runner
+                .start_army(&inner.settings.army, &cards)
+                .map_err(|e| e.to_string())?;
+            inner.started(TaskKind::ApplyArmy);
+            Ok(status_of(inner))
+        })
+        .await
 }
 
 #[tauri::command]
 async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Result<Status, String> {
-    let preferred = {
-        let mut inner = state.inner.lock().unwrap();
-        if inner.phase == Phase::Connecting {
-            return Err("正在连接设备".into());
-        }
-        if let Some(runner) = inner.runner.as_ref() {
-            runner.stop(Duration::from_secs(10));
-            if runner.running() {
-                return Err("旧任务仍在停止，请稍后重试".into());
+    state
+        .request(move |inner| {
+            if inner.runner.is_some() {
+                return Err("已有设备连接，请先断开".into());
             }
-        }
-        drop(inner.runner.take());
-        inner.phase = Phase::Connecting;
-        inner.task_error.clear();
-        inner.detail = String::new();
-        inner.panel.clear();
-        inner.started = None;
-        inner.last_reco = 0;
-        inner.settings.preferred_device.clone()
-    };
-    let outcome = assets_dir(&app).and_then(|assets| {
-        let mut runner = Runner::connect(&assets, DeviceTarget::Adb, preferred.as_deref())
-            .map_err(|e| e.to_string())?;
-        runner.enable_farming_history_pruning().map_err(|e| e.to_string())?;
-        Ok(runner)
-    });
-    let mut inner = state.inner.lock().unwrap();
-    match outcome {
-        Ok(runner) => {
-            inner.log(|log| log.message("connected", &runner.label));
-            inner.detail = runner.label.clone();
-            inner.phase = Phase::Ready;
-            inner.runner = Some(runner);
-            inner.last_connection_check = None;
-            if let Some(runner) = inner.runner.as_ref() {
-                inner.panel = panel_sizes(runner).unwrap_or_default();
-            }
-            apply_recording(&mut inner, &app)?;
-            if inner.settings.auto_start {
-                // 连接成功就开跑；起不来仍然算连上了，把原因显示出来供手动重试。
-                if let Err(err) = begin(&mut inner) {
-                    let label = std::mem::take(&mut inner.detail);
-                    inner.detail = format!("{label}（自动开始失败: {err}）");
+            inner.phase = Phase::Connecting;
+            inner.task_error.clear();
+            inner.detail.clear();
+            inner.panel.clear();
+            inner.events.clear();
+            inner.clear_ui_events = true;
+            inner.last_reco = 0;
+            let preferred = inner.settings.preferred_device.clone();
+            let outcome = assets_dir(&app).and_then(|assets| {
+                let mut runner = Runner::connect_address(&assets, preferred.as_deref()).map_err(|e| e.to_string())?;
+                runner.enable_farming_history_pruning().map_err(|e| e.to_string())?;
+                Ok(runner)
+            });
+            match outcome {
+                Ok(runner) => {
+                    inner.log(|log| log.message("connected", &runner.label));
+                    inner.detail = runner.label.clone();
+                    inner.phase = Phase::Ready;
+                    inner.runner = Some(runner);
+                    inner.last_connection_check = None;
+                    if let Some(runner) = inner.runner.as_ref() {
+                        inner.panel = panel_sizes(runner).unwrap_or_default();
+                    }
+                    apply_recording(inner, &app)?;
+                    if inner.settings.auto_start {
+                        // 连接成功就开跑；起不来仍然算连上了，把原因显示出来供手动重试。
+                        if let Err(err) = begin(inner) {
+                            let label = std::mem::take(&mut inner.detail);
+                            inner.detail = format!("{label}（自动开始失败: {err}）");
+                        }
+                    }
+                    Ok(status_of(inner))
+                }
+                Err(err) => {
+                    inner.log(|log| log.message("connect_failed", &err));
+                    inner.phase = Phase::Error;
+                    inner.detail = err.clone();
+                    Err(err)
                 }
             }
-            Ok(status_of(&inner))
-        }
-        Err(err) => {
-            inner.log(|log| log.message("connect_failed", &err));
-            inner.phase = Phase::Error;
-            inner.detail = err.clone();
-            Err(err)
-        }
-    }
+        })
+        .await
 }
 
 fn begin(inner: &mut Inner) -> Result<(), String> {
+    inner.ready()?;
     let entry = inner.settings.entry.clone();
     let runner = inner.runner.as_mut().ok_or("尚未连接设备")?;
     configure_recognition_images(runner, &inner.settings)?;
@@ -454,63 +528,67 @@ fn begin(inner: &mut Inner) -> Result<(), String> {
         return Err(err);
     }
     inner.log(|log| log.message("start", &entry));
-    inner.phase = Phase::Running;
-    inner.task_error.clear();
-    inner.started = Some(Instant::now());
-    inner.events.clear();
-    inner.last_reco = 0;
+    inner.started(TaskKind::Farming);
     Ok(())
 }
 
 #[tauri::command]
 async fn start(state: State<'_, AppState>) -> Result<Status, String> {
-    let mut inner = state.inner.lock().unwrap();
-    begin(&mut inner)?;
-    Ok(status_of(&inner))
+    state
+        .request(|inner| {
+            begin(inner)?;
+            Ok(status_of(inner))
+        })
+        .await
 }
 
-#[tauri::command]
-async fn stop(state: State<'_, AppState>) -> Result<Status, String> {
-    let mut inner = state.inner.lock().unwrap();
+fn stop_task(inner: &mut Inner) -> Result<(), String> {
     if let Some(runner) = inner.runner.as_ref() {
         runner.stop(Duration::from_secs(15));
         if runner.running() {
             return Err("任务仍在停止，请稍后重试".into());
         }
+    }
+    drain_events(inner);
+    inner.ended();
+    inner.phase = if inner.runner.is_some() {
+        Phase::Ready
+    } else {
+        Phase::Idle
+    };
+    restore_after_farming(inner);
+    if let Some(runner) = inner.runner.as_ref() {
         let _ = runner.tasker().clear_cache();
     }
-    inner.phase = if inner.runner.is_some() { Phase::Ready } else { Phase::Idle };
-    inner.started = None;
-    restore_after_farming(&mut inner);
-    let error = inner.task_error.clone();
-    inner.log(|log| log.message("stopped", &error));
-    Ok(status_of(&inner))
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop(state: State<'_, AppState>) -> Result<Status, String> {
+    state
+        .request(|inner| {
+            stop_task(inner)?;
+            let error = inner.task_error.clone();
+            inner.log(|log| log.message("stopped", &error));
+            Ok(status_of(inner))
+        })
+        .await
 }
 
 #[tauri::command]
 async fn disconnect(state: State<'_, AppState>) -> Result<Status, String> {
-    let mut inner = state.inner.lock().unwrap();
-    let mut restore_error = None;
-    if let Some(runner) = inner.runner.as_mut() {
-        runner.stop(Duration::from_secs(10));
-        if runner.running() {
-            return Err("任务仍在停止，请稍后重试".into());
-        }
-        if let Err(err) = runner.restore_farming_screen() {
-            restore_error = Some(format!("恢复默认分辨率失败: {err}"));
-        }
-    }
-    drop(inner.runner.take());
-    inner.phase = Phase::Idle;
-    inner.detail = String::new();
-    inner.panel = String::new();
-    inner.started = None;
-    if let Some(err) = restore_error {
-        inner.task_error = err;
-    }
-    let error = inner.task_error.clone();
-    inner.log(|log| log.message("disconnected", &error));
-    Ok(status_of(&inner))
+    state
+        .request(|inner| {
+            stop_task(inner)?;
+            close_device(inner);
+            inner.phase = Phase::Idle;
+            inner.detail.clear();
+            inner.panel.clear();
+            let error = inner.task_error.clone();
+            inner.log(|log| log.message("disconnected", &error));
+            Ok(status_of(inner))
+        })
+        .await
 }
 
 /// Read `wm size` and render it as "物理 W×H · 当前 W×H". A device with no
@@ -527,16 +605,24 @@ fn panel_sizes(runner: &Runner) -> Result<String, String> {
 /// geometry back. Re-reads the panel so the stage badge shows the new size.
 #[tauri::command]
 async fn screen_size(state: State<'_, AppState>, reset: bool) -> Result<(), String> {
-    let mut inner = state.inner.lock().unwrap();
-    let runner = inner.runner.as_mut().ok_or("尚未连接设备")?;
-    runner.set_screen_size(reset).map_err(|err| err.to_string())?;
-    inner.panel = panel_sizes(runner)?;
-    inner.last_reco = 0;
-    Ok(())
+    state
+        .request(move |inner| {
+            inner.ready()?;
+            let runner = inner.runner.as_mut().ok_or("尚未连接设备")?;
+            runner.set_screen_size(reset).map_err(|err| err.to_string())?;
+            inner.panel = panel_sizes(runner)?;
+            inner.last_reco = 0;
+            Ok(())
+        })
+        .await
 }
 
 fn restore_after_farming(inner: &mut Inner) {
-    let Some(runner) = inner.runner.as_mut().filter(|runner| runner.needs_farming_screen_reset()) else {
+    let Some(runner) = inner
+        .runner
+        .as_mut()
+        .filter(|runner| runner.needs_farming_screen_reset())
+    else {
         return;
     };
     let result = runner.restore_farming_screen();
@@ -551,11 +637,20 @@ fn restore_after_farming(inner: &mut Inner) {
 }
 
 fn status_of(inner: &Inner) -> Status {
+    let metrics = inner.metrics.snapshot();
     Status {
+        battles: metrics.battles,
+        metrics,
+        task_kind: inner.task,
+        connection_failures: inner.connection_failures,
+        watchdog_warning: if inner.task == Some(TaskKind::Farming) {
+            inner.watchdog.warning()
+        } else {
+            None
+        },
         phase: inner.phase,
         detail: inner.detail.clone(),
         task_error: inner.task_error.clone(),
-        battles: inner.battles,
         uptime_ms: inner.started.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0),
         current_node: inner.events.back().map(|e| e.label().to_string()).unwrap_or_default(),
         panel: inner.panel.clone(),
@@ -566,51 +661,72 @@ fn status_of(inner: &Inner) -> Status {
 
 #[tauri::command]
 async fn status(state: State<'_, AppState>) -> Result<Status, String> {
-    let mut inner = state.inner.lock().unwrap();
-    if inner.runner.is_some()
-        && inner.phase != Phase::Connecting
-        && inner.last_connection_check.is_none_or(|at| at.elapsed() >= Duration::from_secs(2))
-    {
-        inner.last_connection_check = Some(Instant::now());
-        if !inner.runner.as_ref().unwrap().device_online() {
-            let runner = inner.runner.take();
-            mark_device_disconnected(&mut inner);
-            if runner.as_ref().is_some_and(Runner::needs_farming_screen_reset) {
-                inner.detail.push_str("，未能确认恢复默认分辨率");
-            }
-            let detail = inner.detail.clone();
-            inner.log(|log| log.message("device_lost", &detail));
-            let status = status_of(&inner);
-            // Keep cleanup handles so process exit waits until MAA has stopped
-            // using its libraries; detached cleanup can race static destructors.
-            inner.retiring.retain(|worker| !worker.is_finished());
-            if let Some(runner) = runner {
-                inner.retiring.push(std::thread::spawn(move || {
-                    runner.stop(Duration::from_secs(5));
-                    drop(runner);
-                }));
-            }
-            return Ok(status);
-        }
-    }
-    Ok(status_of(&inner))
+    Ok(state.status())
 }
 
-fn shutdown(state: &AppState) {
-    let (runner, retiring) = {
-        let mut inner = state.inner.lock().unwrap();
-        let runner = inner.runner.take();
-        let retiring = std::mem::take(&mut inner.retiring);
-        mark_device_disconnected(&mut inner);
-        (runner, retiring)
+fn close_device(inner: &mut Inner) {
+    if inner.task.is_some() {
+        if let Some(runner) = inner.runner.as_ref() {
+            runner.stop(Duration::from_secs(5));
+        }
+        drain_events(inner);
+        inner.ended();
+    }
+    // Stop input before waiting for an outstanding transport probe. Do not
+    // allow a replacement connection until both probe and controller retire.
+    if let Some(handle) = inner.probe.take() {
+        let _ = handle.join();
+    }
+    inner.connection_failures = 0;
+    inner.last_connection_check = None;
+    drop(inner.runner.take());
+}
+
+fn connection_result(inner: &mut Inner, online: bool) {
+    if online {
+        if inner.connection_failures != 0 {
+            inner.log(|log| log.message("device_recovered", "设备连接已恢复"));
+        }
+        inner.connection_failures = 0;
+        return;
+    }
+    inner.connection_failures += 1;
+    if inner.connection_failures < 3 {
+        inner.log(|log| log.message("device_retry", "设备探测失败，正在重试原设备"));
+        return;
+    }
+    let reset = inner.runner.as_ref().is_some_and(Runner::needs_farming_screen_reset);
+    mark_device_disconnected(inner);
+    if reset {
+        inner.detail.push_str("，未能确认恢复默认分辨率");
+    }
+    let detail = inner.detail.clone();
+    inner.log(|log| log.message("device_lost", &detail));
+    close_device(inner);
+}
+
+fn check_connection(inner: &mut Inner) {
+    if let Some(handle) = inner.probe.as_ref() {
+        if !handle.is_finished() {
+            return;
+        }
+        let online = inner.probe.take().unwrap().join().unwrap_or(false);
+        connection_result(inner, online);
+    }
+    if inner
+        .last_connection_check
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+    {
+        return;
+    }
+    let Some(probe) = inner.runner.as_ref().and_then(Runner::device_probe) else {
+        return;
     };
-    if let Some(runner) = runner {
-        runner.stop(Duration::from_secs(5));
-        drop(runner);
-    }
-    for worker in retiring {
-        let _ = worker.join();
-    }
+    let retry = inner.connection_failures == 1;
+    inner.last_connection_check = Some(Instant::now());
+    inner.probe = Some(thread::spawn(move || {
+        probe.online(Duration::from_secs(2)) || (retry && probe.reconnect(Duration::from_secs(3)))
+    }));
 }
 
 fn mark_device_disconnected(inner: &mut Inner) {
@@ -625,22 +741,17 @@ fn mark_device_disconnected(inner: &mut Inner) {
 
 #[tauri::command]
 async fn events(state: State<'_, AppState>) -> Result<Vec<NodeEvent>, String> {
-    let mut inner = state.inner.lock().unwrap();
-    // Observe idle first so the final action is already in the event queue
-    // when determining why the task finished.
-    let finished = inner.phase == Phase::Running
-        && inner.runner.as_ref().is_some_and(|runner| !runner.running());
+    Ok(state.events())
+}
+
+fn drain_events(inner: &mut Inner) {
     let fresh = match inner.runner.as_ref() {
         Some(runner) => runner.poll(),
         None => Vec::new(),
     };
     for event in &fresh {
-        if event.kind == "action"
-            && event.hit
-            && !event.error
-            && (event.node == "StorageContinue" || (event.node == "AttackStart" && !inner.settings.stop_when_full))
-        {
-            inner.battles += 1;
+        if inner.task == Some(TaskKind::Farming) {
+            inner.metrics.observe(event);
         }
         if event.kind == "recognition" && event.reco_id > 0 {
             inner.last_reco = event.reco_id;
@@ -658,35 +769,65 @@ async fn events(state: State<'_, AppState>) -> Result<Vec<NodeEvent>, String> {
             }
         }
     }
-    inner.events.extend(fresh.iter().cloned());
+    if inner.task == Some(TaskKind::Farming) {
+        if let Some(runner) = inner.runner.as_ref() {
+            inner.metrics.resources(runner.storage_readings());
+            inner.metrics.loot(runner.latest_loot());
+        }
+    }
+    inner.pending.extend(fresh.iter().cloned());
+    inner.events.extend(fresh);
     let expired = inner.events.len().saturating_sub(300);
     inner.events.drain(..expired);
+}
+
+fn tick(inner: &mut Inner) {
+    // Inspect idle before polling so the terminal action is in this batch.
+    let finished = inner.phase == Phase::Running && inner.runner.as_ref().is_some_and(|runner| !runner.running());
+    drain_events(inner);
     if finished {
-        finish_task(&mut inner);
-        restore_after_farming(&mut inner);
-        let detail = if inner.task_error.is_empty() { &inner.detail } else { &inner.task_error }.clone();
+        finish_task(inner);
+        restore_after_farming(inner);
+        let detail = if inner.task_error.is_empty() {
+            &inner.detail
+        } else {
+            &inner.task_error
+        }
+        .clone();
         inner.log(|log| log.message("finished", &detail));
         if let Some(runner) = inner.runner.as_ref() {
             let _ = runner.tasker().clear_cache();
         }
     }
-    Ok(fresh)
+    check_connection(inner);
+    if inner.task == Some(TaskKind::Farming) && inner.connection_failures == 0 && inner.task_error.is_empty() {
+        if let Some(runner) = inner.runner.as_ref().filter(|r| r.running()) {
+            let was_warning = inner.watchdog.warning().is_some();
+            let fresh = inner.pending.make_contiguous();
+            if let Some(alert) = inner.watchdog.tick(fresh, runner, &inner.log_dir) {
+                inner.log(|log| log.message("watchdog", &alert.message));
+                if alert.stopping {
+                    inner.task_error = alert.message;
+                } else if was_warning && inner.watchdog.warning().is_none() {
+                    inner.metrics.recovery();
+                }
+            }
+        }
+    }
 }
 
 fn finish_task(inner: &mut Inner) {
     inner.phase = Phase::Ready;
-    inner.task_error.clear();
-    inner.started = None;
+    inner.ended();
+    if !inner.task_error.is_empty() {
+        inner.detail = inner.task_error.clone();
+        return;
+    }
     inner.detail = match inner.events.iter().rev().find(|e| e.hit && e.kind == "action").cloned() {
         Some(e) if e.node == "StorageFullStop" => "金币、圣水和黑油全部满仓，挂机刷资源已停止".into(),
         Some(e) if e.node == "ArmyReadComplete" => "已读取手机卡组".into(),
         Some(e) if e.node == "ArmyComplete" => "配卡完成，兵种、法术和战车数量已核对".into(),
-        Some(e)
-            if matches!(
-                e.node.as_str(),
-                "LootSkipLimit" | "ArmyFailed" | "ArmyReadNotReady"
-            ) =>
-        {
+        Some(e) if matches!(e.node.as_str(), "LootSkipLimit" | "ArmyFailed" | "ArmyReadNotReady") => {
             inner.task_error = e.focus.clone();
             e.focus.clone()
         }
@@ -696,33 +837,39 @@ fn finish_task(inner: &mut Inner) {
 
 #[tauri::command]
 async fn frame(state: State<'_, AppState>) -> Result<Option<Frame>, String> {
-    let inner = state.inner.lock().unwrap();
-    let Some(runner) = inner.runner.as_ref() else {
-        return Ok(None);
-    };
-    // A running pipeline already captures frames. Only the overlay needs the
-    // exact frame behind a recognition. The normal preview uses the latest capture.
-    let png = if runner.running() {
-        let exact = (inner.settings.overlay_hits && inner.last_reco > 0)
-            .then(|| runner.recognition_png(inner.last_reco))
-            .flatten();
-        let Some(png) = exact.or_else(|| runner.cached_screencap_png().ok()) else {
-            return Ok(None);
-        };
-        png
-    } else {
-        runner.screencap_png().map_err(|e| e.to_string())?
-    };
-    let (width, height) = maacoc_engine::frames::png_size(&png);
-    Ok(Some(Frame {
-        data_url: format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&png)
-        ),
-        width,
-        height,
-        landscape: runner.is_landscape(width, height),
-    }))
+    state
+        .request(|inner| {
+            if inner.connection_failures > 0 {
+                return Ok(None);
+            }
+            let Some(runner) = inner.runner.as_ref() else {
+                return Ok(None);
+            };
+            // A running pipeline already captures frames. Only the overlay needs the
+            // exact frame behind a recognition. The normal preview uses the latest capture.
+            let png = if runner.running() {
+                let exact = (inner.settings.overlay_hits && inner.last_reco > 0)
+                    .then(|| runner.recognition_png(inner.last_reco))
+                    .flatten();
+                let Some(png) = exact.or_else(|| runner.cached_screencap_png().ok()) else {
+                    return Ok(None);
+                };
+                png
+            } else {
+                runner.screencap_png().map_err(|e| e.to_string())?
+            };
+            let (width, height) = maacoc_engine::frames::png_size(&png);
+            Ok(Some(Frame {
+                data_url: format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(&png)
+                ),
+                width,
+                height,
+                landscape: runner.is_landscape(width, height),
+            }))
+        })
+        .await
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -735,18 +882,21 @@ pub fn run() {
                 .map_err(|err| std::io::Error::other(err.to_string()))?;
             let dir = app.path().app_log_dir().ok();
             let settings = load_settings(app.handle());
-            let log_dir = dir.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default();
-            let state = AppState::new(settings, log_dir);
+            let log_dir = dir
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut inner = Inner::new(settings, log_dir);
             if let Some(dir) = dir {
                 match std::fs::create_dir_all(&dir).and_then(|_| RunLog::open(&dir)) {
                     Ok(mut log) => {
                         let _ = log.message("app_start", env!("CARGO_PKG_VERSION"));
-                        state.inner.lock().unwrap().run_log = Some(log);
+                        inner.run_log = Some(log);
                     }
                     Err(err) => eprintln!("MaaCoC 日志初始化失败: {err}"),
                 }
             }
-            app.manage(state);
+            app.manage(AppState::spawn(inner)?);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -778,7 +928,7 @@ pub fn run() {
             // ExitRequested. Release MAA before AppKit calls C++ destructors.
             if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
                 if let Some(state) = app.try_state::<AppState>() {
-                    shutdown(&state);
+                    state.shutdown();
                 }
             }
         });
@@ -789,36 +939,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn shutdown_releases_loaded_framework_without_a_phone() {
-        let state = AppState::new(Settings::default(), String::new());
+    fn background_finishes_and_bounds_events_without_an_ipc_poll() {
+        let mut inner = Inner::new(Settings::default(), String::new());
         let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let runner = Runner::connect(&assets, DeviceTarget::Headless, None).unwrap();
-        state.inner.lock().unwrap().runner = Some(runner);
-        shutdown(&state);
-        assert!(state.inner.lock().unwrap().runner.is_none());
+        let runner = Runner::connect(&assets, maacoc_engine::DeviceTarget::Headless, None).unwrap();
+        let emit = runner.bus().handle();
+        for _ in 0..500 {
+            emit("Node.Recognition.Failed", r#"{"name":"FindMatch"}"#);
+        }
+        emit("Node.Action.Succeeded", r#"{"name":"StorageFullStop"}"#);
+        inner.runner = Some(runner);
+        inner.started(TaskKind::Farming);
+        let state = AppState::spawn(inner).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        // Read-only snapshots cannot run task finalization.
+        while state.status().phase == Phase::Running && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let status = state.status();
+        assert_eq!(status.phase, Phase::Ready);
+        assert!(status.detail.contains("全部满仓"));
+        assert_eq!(status.task_kind, None);
+        let metrics = serde_json::to_value(status.metrics).unwrap();
+        assert_eq!(metrics["active"], false);
+        assert_eq!(metrics["misses"], 500);
+        let events = state.events();
+        assert_eq!(events.len(), 400);
+        assert_eq!(events.last().unwrap().node, "StorageFullStop");
+        assert!(state.events().is_empty());
+        state.shutdown();
+        state.shutdown();
+        assert!(tauri::async_runtime::block_on(state.request(|_| Ok(()))).is_err());
     }
 
     #[test]
-    fn shutdown_joins_retiring_connections_and_is_idempotent() {
-        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-        let state = AppState::new(Settings::default(), String::new());
-        let finished = Arc::new(AtomicBool::new(false));
-        let flag = finished.clone();
-        state.inner.lock().unwrap().retiring.push(std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(30));
-            flag.store(true, Ordering::SeqCst);
-        }));
-        shutdown(&state);
-        assert!(finished.load(Ordering::SeqCst));
-        assert!(state.inner.lock().unwrap().retiring.is_empty());
-        shutdown(&state);
-        assert_eq!(state.inner.lock().unwrap().phase, Phase::Idle);
+    fn transient_loss_preserves_task_but_repeated_failures_disconnect() {
+        let mut inner = Inner::new(Settings::default(), String::new());
+        inner.started(TaskKind::Farming);
+        connection_result(&mut inner, false);
+        connection_result(&mut inner, false);
+        assert_eq!(inner.connection_failures, 2);
+        assert_eq!(inner.phase, Phase::Running);
+        connection_result(&mut inner, true);
+        assert_eq!(inner.connection_failures, 0);
+        for _ in 0..3 {
+            connection_result(&mut inner, false);
+        }
+        assert_eq!(inner.phase, Phase::Idle);
+        assert!(inner.task.is_none());
     }
 
     #[test]
     fn unplugging_clears_device_state_and_stops_uptime() {
-        let state = AppState::new(Settings::default(), String::new());
-        let mut inner = state.inner.lock().unwrap();
+        let mut inner = Inner::new(Settings::default(), String::new());
         inner.phase = Phase::Running;
         inner.task_error.clear();
         inner.started = Some(Instant::now());
@@ -836,23 +1009,34 @@ mod tests {
     #[test]
     fn task_failure_keeps_connection_ready_and_preserves_the_army() {
         for name in ["ArmyFailed", "ArmyReadNotReady", "LootSkipLimit"] {
-            let state = AppState::new(Settings::default(), String::new());
-            let mut inner = state.inner.lock().unwrap();
+            let mut inner = Inner::new(Settings::default(), String::new());
             inner.phase = Phase::Running;
             inner.started = Some(Instant::now());
             inner.panel = "物理 1440×3200 · 当前 1080×1920".into();
             let plan = inner.settings.army.clone();
             inner.events.push_back(NodeEvent {
-                at: 1.0, reco_id: 0, wall: 0.0, kind: "action", node: name.into(),
-                focus: "请回到村庄后重试；未修改部队".into(), hit: true,
-                box_rect: None, score: 0.0, candidates: 0, filtered: 0, error: false,
+                at: 1.0,
+                reco_id: 0,
+                wall: 0.0,
+                kind: "action",
+                node: name.into(),
+                focus: "请回到村庄后重试；未修改部队".into(),
+                hit: true,
+                box_rect: None,
+                score: 0.0,
+                candidates: 0,
+                filtered: 0,
+                error: false,
             });
             finish_task(&mut inner);
             let status = status_of(&inner);
             assert_eq!(status.phase, Phase::Ready);
             assert_eq!(status.task_error, "请回到村庄后重试；未修改部队");
             assert!(!status.panel.is_empty());
-            assert_eq!(serde_json::to_value(&inner.settings.army).unwrap(), serde_json::to_value(plan).unwrap());
+            assert_eq!(
+                serde_json::to_value(&inner.settings.army).unwrap(),
+                serde_json::to_value(plan).unwrap()
+            );
             mark_device_disconnected(&mut inner);
             assert_eq!(status_of(&inner).phase, Phase::Idle);
             assert!(status_of(&inner).task_error.is_empty());
@@ -890,7 +1074,8 @@ mod tests {
     fn saved_device_label_loads_as_the_adb_address() {
         let settings: Settings = serde_json::from_str(
             r#"{"preferredDevice":"Xiaomi 13 Ultra · 10.24.24.6:5555","entry":"Main","autoStart":false}"#,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(settings.preferred_device.as_deref(), Some("10.24.24.6:5555"));
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["preferredDevice"], "10.24.24.6:5555");
@@ -900,7 +1085,10 @@ mod tests {
     #[test]
     fn device_addresses_and_no_preference_survive_settings_reload() {
         for address in [None, Some("10.24.24.6:5555"), Some("test-usb-serial")] {
-            let settings = Settings { preferred_device: address.map(str::to_owned), ..Default::default() };
+            let settings = Settings {
+                preferred_device: address.map(str::to_owned),
+                ..Default::default()
+            };
             let reloaded: Settings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
             assert_eq!(reloaded.preferred_device.as_deref(), address);
         }

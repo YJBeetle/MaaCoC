@@ -1,0 +1,332 @@
+//! Session totals are independent of the bounded UI timeline. The latest
+//! session survives stopping and viewing the army until the next farm starts.
+use maacoc_engine::{storage::ResourceReading, NodeEvent};
+use serde::Serialize;
+use std::{collections::BTreeMap, time::Instant};
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResourceGain {
+    net: Option<i64>,
+    per_hour: Option<i64>,
+    eta_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MetricsSnapshot {
+    active: bool,
+    elapsed_ms: u64,
+    pub battles: usize,
+    average_search_ms: Option<u64>,
+    average_battle_ms: Option<u64>,
+    skips: usize,
+    unreadable_skips: usize,
+    retries: usize,
+    loot_attempts: usize,
+    loot_reads: usize,
+    failures: usize,
+    recoveries: usize,
+    reconnects: usize,
+    hits: usize,
+    misses: usize,
+    top_misses: Vec<(String, usize)>,
+    resources: [ResourceGain; 3],
+}
+
+#[derive(Default)]
+struct Samples {
+    first: Option<(f64, u64)>,
+    last: Option<f64>,
+}
+
+impl Samples {
+    fn record(&mut self, reading: ResourceReading) -> Option<ResourceGain> {
+        let time = reading.read_at?;
+        let amount = reading.current?;
+        if reading.current_failed
+            || !time.is_finite()
+            || self.last.is_some_and(|last| time <= last)
+            || amount > 1_000_000_000
+            || reading.capacity.is_some_and(|limit| amount > limit)
+        {
+            return None;
+        }
+        self.last = Some(time);
+        let (start, initial) = *self.first.get_or_insert((time, amount));
+        let seconds = time - start;
+        let change = amount as i64 - initial as i64;
+        // Consecutive toolbar and tooltip reads seconds apart cannot give
+        // meaningful hourly projections. Negative net changes are real costs.
+        let per_hour = (seconds >= 60.0).then(|| (change as f64 * 3600.0 / seconds).round() as i64);
+        let eta_ms = match reading.capacity {
+            Some(limit) if !reading.capacity_failed && amount == limit && limit > 0 => Some(0),
+            Some(limit) if !reading.capacity_failed && seconds >= 60.0 && change > 0 => {
+                Some(((limit - amount) as f64 * seconds * 1000.0 / change as f64).ceil() as u64)
+            }
+            _ => None,
+        };
+        Some(ResourceGain {
+            net: (seconds > 0.0).then_some(change),
+            per_hour,
+            eta_ms,
+        })
+    }
+}
+
+#[derive(Default)]
+struct Segment {
+    since: Option<f64>,
+    seconds: f64,
+    count: usize,
+}
+
+impl Segment {
+    fn close(&mut self, at: f64) {
+        if let Some(start) = self.since.take().filter(|start| at >= *start) {
+            self.seconds += at - start;
+            self.count += 1;
+        }
+    }
+
+    fn average_ms(&self) -> Option<u64> {
+        (self.count > 0).then(|| (1000.0 * self.seconds / self.count as f64).round() as u64)
+    }
+}
+
+#[derive(Default)]
+pub struct Metrics {
+    started: Option<Instant>,
+    session: MetricsSnapshot,
+    search: Segment,
+    battle: Segment,
+    unreadable: bool,
+    samples: [Samples; 3],
+    misses: BTreeMap<String, usize>,
+}
+
+impl Metrics {
+    pub fn start(&mut self) {
+        *self = Self::default();
+        self.started = Some(Instant::now());
+    }
+
+    pub fn finish(&mut self) {
+        if let Some(start) = self.started.take() {
+            self.session.elapsed_ms = start.elapsed().as_millis() as u64;
+        }
+    }
+
+    pub fn recovery(&mut self) {
+        if self.started.is_some() {
+            self.session.recoveries += 1;
+        }
+    }
+
+    fn clear_pending(&mut self) {
+        self.search.since = None;
+        self.battle.since = None;
+        self.unreadable = false;
+    }
+
+    pub fn loot(&mut self, reading: Option<maacoc_engine::loot::OpponentLoot>) {
+        if let Some(reading) = reading.filter(|_| self.started.is_some()) {
+            self.session.loot_attempts = reading.attempts;
+            self.session.loot_reads = reading.reads;
+        }
+    }
+
+    pub fn resources(&mut self, readings: [Option<ResourceReading>; 3]) {
+        if self.started.is_none() {
+            return;
+        }
+        for (index, reading) in readings.into_iter().enumerate() {
+            if let Some(gain) = reading.and_then(|r| self.samples[index].record(r)) {
+                self.session.resources[index] = gain;
+            }
+        }
+    }
+
+    pub fn observe(&mut self, event: &NodeEvent) {
+        if self.started.is_none() {
+            return;
+        }
+        if event.kind == "recognition" {
+            if event.hit {
+                self.session.hits += 1;
+            } else {
+                self.session.misses += 1;
+                // Direct OCR calls may generate a unique ID per recognition.
+                // Keep those in the totals only and bound the ranking by name.
+                if let Some(count) = self.misses.get_mut(&event.node) {
+                    *count += 1;
+                } else if !event.node.contains('/') && self.misses.len() < 256 {
+                    self.misses.insert(event.node.clone(), 1);
+                }
+            }
+            return;
+        }
+        if event.error {
+            self.session.failures += 1;
+            return;
+        }
+        if !event.hit || event.kind != "action" {
+            return;
+        }
+        match event.node.as_str() {
+            "AttackStartAgain" => {
+                self.clear_pending();
+                self.search.since = Some(event.at);
+            }
+            "LootCheck" => self.unreadable = false,
+            "LootRetry" => self.session.retries += 1,
+            "LootReadFailed" => self.unreadable = true,
+            "LootSkip" => {
+                self.session.skips += 1;
+                self.session.unreadable_skips += usize::from(self.unreadable);
+                self.unreadable = false;
+            }
+            // Camera preparation or the first custom step marks acceptance.
+            // A repeated BattleReady must not restart an in-flight timer.
+            "BattleReady" | "SpreadZoom" | "SlideLeft" | "Tactic0Gate" | "Deploy" => {
+                self.search.close(event.at);
+                self.battle.since.get_or_insert(event.at);
+            }
+            "ReturnHome" if self.battle.since.is_some() => {
+                self.battle.close(event.at);
+                self.session.battles += 1;
+            }
+            "ConnectionLostRetry" | "ExceptionConfirmation" => self.session.reconnects += 1,
+            "AttackStart" => self.clear_pending(),
+            _ => {}
+        }
+    }
+
+    pub fn snapshot(&self) -> MetricsSnapshot {
+        let mut result = self.session.clone();
+        if let Some(start) = self.started {
+            result.active = true;
+            result.elapsed_ms = start.elapsed().as_millis() as u64;
+        }
+        result.average_search_ms = self.search.average_ms();
+        result.average_battle_ms = self.battle.average_ms();
+        let mut ranked: Vec<_> = self.misses.iter().collect();
+        ranked.sort_by_key(|(_, count)| std::cmp::Reverse(**count));
+        result.top_misses = ranked.into_iter().take(8).map(|(key, n)| (key.clone(), *n)).collect();
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maacoc_engine::events::parse_event;
+
+    fn event(node: &str, at: f64) -> NodeEvent {
+        parse_event("Node.Action.Succeeded", &format!(r#"{{"name":"{node}"}}"#), at, at).unwrap()
+    }
+
+    #[test]
+    fn counts_completed_battles_and_actual_skips_only() {
+        let mut m = Metrics::default();
+        m.start();
+        for (node, at) in [
+            ("ReturnHome", 0.0),
+            ("AttackStartAgain", 1.0),
+            ("LootRetry", 2.0),
+            ("LootReadFailed", 3.0),
+            ("LootSkip", 4.0),
+            ("LootSkip", 5.0),
+            ("SpreadZoom", 7.0),
+            ("Deploy", 9.0),
+            ("BattleReady", 10.0),
+            ("ReturnHome", 107.0),
+            ("ReturnHome", 108.0),
+            ("AttackStartAgain", 109.0),
+            ("LootReadFailed", 112.0),
+        ] {
+            m.observe(&event(node, at));
+        }
+        let s = m.snapshot();
+        assert_eq!((s.battles, s.skips, s.unreadable_skips, s.retries), (1, 2, 1, 1));
+        assert_eq!((s.average_search_ms, s.average_battle_ms), (Some(6000), Some(100000)));
+        m.recovery();
+        m.observe(&event("Tactic0Gate", 120.0));
+        assert_eq!(m.snapshot().average_search_ms, Some(8500));
+        assert_eq!(m.snapshot().recoveries, 1);
+    }
+
+    #[test]
+    fn polling_loot_does_not_duplicate_attempts() {
+        use maacoc_engine::loot::{LootDecision, OpponentLoot};
+        let mut m = Metrics::default();
+        m.start();
+        let reading = OpponentLoot {
+            amounts: None,
+            decision: LootDecision::SkipLimit,
+            skips: 1,
+            max_skips: 1,
+            attempts: 4,
+            reads: 1,
+        };
+        m.loot(Some(reading));
+        m.loot(Some(reading));
+        m.finish();
+        let result = m.snapshot();
+        assert_eq!((result.loot_attempts, result.loot_reads), (4, 1));
+    }
+
+    #[test]
+    fn history_survives_timeline_eviction_and_resets_only_for_new_runs() {
+        let mut m = Metrics::default();
+        m.start();
+        let mut miss = event("FindUnit", 0.0);
+        miss.kind = "recognition";
+        miss.hit = false;
+        for _ in 0..2400 {
+            m.observe(&miss);
+        }
+        m.finish();
+        m.observe(&miss);
+        let result = m.snapshot();
+        assert_eq!(result.misses, 2400);
+        assert_eq!(result.top_misses, [("FindUnit".to_string(), 2400)]);
+        assert!(!result.active);
+        m.start();
+        assert_eq!(m.snapshot().misses, 0);
+    }
+
+    #[test]
+    fn net_uses_distinct_good_samples_and_preserves_spending() {
+        let mut m = Metrics::default();
+        m.start();
+        let mut r = ResourceReading {
+            current: Some(100),
+            capacity: Some(300),
+            read_at: Some(1.0),
+            current_failed: false,
+            capacity_failed: false,
+        };
+        m.resources([Some(r), None, None]);
+        r.current = Some(200);
+        m.resources([Some(r), None, None]);
+        assert_eq!(m.snapshot().resources[0].net, None);
+        r.read_at = Some(61.0);
+        m.resources([Some(r), None, None]);
+        let gold = &m.snapshot().resources[0];
+        assert_eq!(
+            (gold.net, gold.per_hour, gold.eta_ms),
+            (Some(100), Some(6000), Some(60000))
+        );
+        r.current_failed = true;
+        r.read_at = Some(121.0);
+        r.current = Some(50);
+        m.resources([Some(r), None, None]);
+        assert_eq!(m.snapshot().resources[0].net, Some(100));
+        r.current_failed = false;
+        m.resources([Some(r), None, None]);
+        let gold = &m.snapshot().resources[0];
+        assert_eq!((gold.net, gold.per_hour, gold.eta_ms), (Some(-50), Some(-1500), None));
+        assert_eq!(m.snapshot().resources[1].net, None);
+    }
+}
