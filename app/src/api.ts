@@ -39,6 +39,8 @@ export interface ResourceReading { current: number | null; capacity: number | nu
 export interface BuildInfo { version: string; revision: string; builtAt: number }
 
 export interface MetricsSnapshot {
+  strategy?: Strategy | null;
+  customTactics?: boolean;
   startedAtMs?: number;
   hourly?: { hourMs: number; net: (number | null)[] }[];
   lootAttempts?: number;
@@ -57,7 +59,7 @@ export interface MetricsSnapshot {
   hits: number;
   misses: number;
   topMisses: [string, number][];
-  resources: { net: number | null; perHour: number | null; etaMs: number | null }[];
+  resources: { observedMs?: number | null; net: number | null; perHour: number | null; etaMs: number | null }[];
 }
 
 export interface Status {

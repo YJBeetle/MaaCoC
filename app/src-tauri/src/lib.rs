@@ -217,7 +217,8 @@ impl Inner {
         self.clear_ui_events = true;
         self.last_reco = 0;
         if kind == TaskKind::Farming {
-            self.metrics.start();
+            self.metrics
+                .start_with_strategy(self.settings.strategy, self.settings.tactics.enabled);
             self.watchdog = Default::default();
         }
     }

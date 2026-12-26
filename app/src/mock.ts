@@ -57,18 +57,18 @@ export function createMockApi(): EngineApi {
   if (new URLSearchParams(location.search).get("metrics") === "sample") {
     settings.lootFilter = { ...settings.lootFilter, enabled: true };
     status.metrics = {
-      startedAtMs: Date.now() - 2460000,
+      strategy: "spells-first", startedAtMs: Date.now() - 2460000,
       hourly: [{ hourMs: Math.floor(Date.now() / 3600000) * 3600000, net: [4176000, 5605456, 63720] }],
       active: true, elapsedMs: 2460000, battles: 14, averageSearchMs: 17400, averageBattleMs: 121000,
       lootReads: 31, lootAttempts: 38, skips: 19, unreadableSkips: 2, retries: 5, failures: 1, recoveries: 1, reconnects: 1,
       hits: 1789, misses: 3465, topMisses: [["FindNext", 121], ["FindUnit", 96], ["WaitingEnd", 81]],
       resources: [
-        { net: 4176000, perHour: 6111220, etaMs: 0 },
-        { net: 5605456, perHour: 8203106, etaMs: 1136247 },
-        { net: 63720, perHour: 93249, etaMs: 3287381 },
+        { observedMs: 2460000, net: 4176000, perHour: 6111220, etaMs: 0 },
+        { observedMs: 2460000, net: 5605456, perHour: 8203106, etaMs: 1136247 },
+        { observedMs: 2460000, net: 63720, perHour: 93249, etaMs: 3287381 },
       ],
     };
-    status.latestLoot = { amounts: [1586054, 909144, 7302], decision: "attack", skips: 0, maxSkips: 30 };
+    status.latestLoot = { advice: { side: "right", targets: [[820, 305], [850, 250]] }, amounts: [1586054, 909144, 7302], decision: "attack", skips: 0, maxSkips: 30 };
   }
   let cursor = 0;
   let clock = 0;
@@ -96,8 +96,8 @@ export function createMockApi(): EngineApi {
     async history() {
       const m = status.metrics;
       if (!m?.startedAtMs) return [];
-      return [{ ...m, active: false, startedAtMs: m.startedAtMs - 86400000,
-        hourly: m.hourly?.map(h => ({ ...h, hourMs: h.hourMs - 86400000 })) }];
+      return (["spells-first", "units-first"] as const).map((strategy, index) => ({ ...m, strategy, active: false, startedAtMs: m.startedAtMs! - (index + 1) * 86400000,
+        hourly: m.hourly?.map(h => ({ ...h, hourMs: h.hourMs - (index + 1) * 86400000 })) }));
     },
     async devices() {
       return [{ label: "模拟设备", address: "preview" }];

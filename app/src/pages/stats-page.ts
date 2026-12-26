@@ -3,7 +3,7 @@ import { el } from "../dom";
 import "./stats-page.css";
 
 const number = new Intl.NumberFormat("zh-CN");
-const signed = new Intl.NumberFormat("zh-CN", { signDisplay: "exceptZero" });
+const signed = new Intl.NumberFormat("zh-CN", { signDisplay: "exceptZero", maximumFractionDigits: 0 });
 const empty = "—";
 
 function duration(ms: number | null | undefined): string {
@@ -78,6 +78,68 @@ function dailyReport(history: MetricsSnapshot[]) {
   return table;
 }
 
+function strategyName(run: MetricsSnapshot) {
+  const labels = { "spells-first": "法术优先", "units-first": "兵种优先", "left-spread": "左侧分散投放", "air-probe": "气球探路" };
+  if (!run.strategy) return "策略未记录";
+  return run.customTactics ? `自定义 · ${labels[run.strategy]}` : labels[run.strategy];
+}
+
+function strategyReport(history: MetricsSnapshot[]) {
+  type Group = { sessions: number; battles: number; elapsed: number; rates: { net: number; ms: number; samples: number }[] };
+  const groups = new Map<string, Group>();
+  let unknown = 0;
+  for (const run of history) {
+    if (run.active) continue;
+    if (!run.strategy) {
+      unknown++;
+      continue;
+    }
+    const key = strategyName(run);
+    const group = groups.get(key) ?? {
+      sessions: 0, battles: 0, elapsed: 0, rates: Array.from({ length: 3 }, () => ({ net: 0, ms: 0, samples: 0 })),
+    };
+    group.sessions++;
+    group.battles += run.battles;
+    group.elapsed += run.elapsedMs;
+    // Warehouse samples have independent timestamps. Weight each resource
+    // by its own valid observation interval, not by the full session uptime.
+    run.resources.forEach(({ net, observedMs }, i) => {
+      if (net == null || !observedMs || observedMs <= 0) return;
+      const rate = group.rates[i];
+      rate.ms += observedMs;
+      rate.net += net;
+      rate.samples++;
+    });
+    groups.set(key, group);
+  }
+  const content = document.createDocumentFragment();
+  if (groups.size) {
+    const table = tableHead(["投放策略", "场次", "回营", "挂机时长", "金币 / 时", "圣水 / 时", "黑油 / 时"]);
+    const body = table.createTBody();
+    for (const [name, group] of groups) {
+      const row = body.insertRow();
+      row.append(el("th", { text: name, scope: "row" }));
+      row.insertCell().textContent = number.format(group.sessions);
+      row.insertCell().textContent = number.format(group.battles);
+      row.insertCell().textContent = duration(group.elapsed);
+      for (const rate of group.rates) {
+        const cell = row.insertCell();
+        if (!rate.samples) {
+          cell.textContent = empty;
+          continue;
+        }
+        cell.textContent = rate.ms < 60000 ? empty : signed.format(rate.net * 3600000 / rate.ms);
+        cell.append(el("small", { text: `${rate.samples} 场 · ${duration(rate.ms)}` }));
+      }
+    }
+    content.append(table);
+  } else {
+    content.append(el("p", { text: "结束一次挂机后即可对比不同投放策略的每小时净收益。" }));
+  }
+  if (unknown) content.append(el("p", { text: `有 ${unknown} 场历史记录未保存策略，已从对比中排除。` }));
+  return content;
+}
+
 function hourlyReport(hours: NonNullable<MetricsSnapshot["hourly"]>) {
   if (!hours.length) return el("p", { text: "取得两次有效仓库读数后显示小时趋势。" });
   const peaks = [0, 1, 2].map(i => Math.max(1, ...hours.map(h => Math.abs(h.net[i] ?? 0))));
@@ -113,6 +175,7 @@ export class StatsPage {
   private lastState?: ReportState;
   private readonly picker = el("select", { "aria-label": "查看挂机场次" });
   private readonly historyWarning = el("p", { class: "report-warning", role: "status" });
+  private readonly strategies = el("div", { class: "report-scroll report-strategies" });
   private readonly daily = el("div", { class: "report-scroll report-daily" });
   private readonly hourly = el("div", { class: "report-scroll report-hourly" });
   private archiveKey = "";
@@ -124,13 +187,16 @@ export class StatsPage {
     this.picker.addEventListener("change", () => {
       if (this.lastState) this.render(this.lastState);
     });
+    const compare = el("details", { class: "card bordered report-block" });
+    compare.append(el("summary", { text: "策略收益对比" }), this.strategies,
+      el("p", { text: "按已结束场次的投放预设分组，同一预设下的自定义战术合并统计。各资源净增总和除以该资源首末有效读数的累计间隔，满 1 分钟后折算。未读到的场次不计入该资源。" }));
     const daily = el("details", { class: "card bordered report-block" });
     daily.append(el("summary", { text: "每日汇总" }), this.daily,
       el("p", { text: "本地保留最近 60 次已结束的挂机。跨日场次按开始日归入汇总，净增只合计有读数的资源。" }));
     const trend = el("section", { class: "card bordered report-block" });
     trend.append(el("h3", { text: "每小时净收益趋势" }), this.hourly,
       el("p", { text: "同列条长按本场最大绝对变化缩放。相邻读数之差计入后一次读取所在时段，保留最近 48 个有数据的时段。" }));
-    this.element.prepend(header, this.historyWarning, daily);
+    this.element.prepend(header, this.historyWarning, daily, compare);
     const resources = el("section", { class: "card bordered report-resources" });
     const table = el("table");
     table.createCaption().textContent = "仓库变化";
@@ -180,6 +246,7 @@ export class StatsPage {
       this.picker.hidden = !latest;
       this.picker.value = older.some(run => String(run.startedAtMs) === previous) ? previous : "";
       this.daily.replaceChildren(dailyReport(history));
+      this.strategies.replaceChildren(strategyReport(history));
     }
     const selected = history.find(item => item.startedAtMs === Number(this.picker.value));
     const data = selected ?? live ?? history[0];
@@ -189,7 +256,8 @@ export class StatsPage {
       this.hoursKey = keyHours;
       this.hourly.replaceChildren(hourlyReport(hours));
     }
-    set(this.title, !data ? "等待首次挂机" : data.active ? "本次挂机" : selected ? "历史战果" : "上次挂机");
+    const scope = data?.active ? "本次挂机" : selected ? "历史战果" : "上次挂机";
+    set(this.title, data ? `${scope} · ${strategyName(data)}` : "等待首次挂机");
     set(this.summary[0], `${number.format(data?.battles ?? status.battles)} 局`);
     set(this.summary[1], duration(data?.elapsedMs ?? status.uptimeMs));
     set(this.summary[2], duration(data?.averageSearchMs));

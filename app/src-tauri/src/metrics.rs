@@ -1,6 +1,6 @@
 //! Session totals are independent of the bounded UI timeline. The latest
 //! session survives stopping and viewing the army until the next farm starts.
-use maacoc_engine::{storage::ResourceReading, NodeEvent};
+use maacoc_engine::{storage::ResourceReading, NodeEvent, Strategy};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -21,6 +21,8 @@ struct HourlyGain {
 #[serde(rename_all = "camelCase")]
 pub struct ResourceGain {
     net: Option<i64>,
+    #[serde(default)]
+    observed_ms: Option<u64>,
     per_hour: Option<i64>,
     eta_ms: Option<u64>,
 }
@@ -30,6 +32,11 @@ pub struct ResourceGain {
 pub struct MetricsSnapshot {
     pub(super) active: bool,
     pub(super) started_at_ms: u64,
+    // Old archives lack a preset. Don't attribute them to the current setting.
+    #[serde(default)]
+    strategy: Option<Strategy>,
+    #[serde(default)]
+    custom_tactics: bool,
     hourly: Vec<HourlyGain>,
     elapsed_ms: u64,
     pub battles: usize,
@@ -83,6 +90,7 @@ impl Samples {
         };
         Some(ResourceGain {
             net: (seconds > 0.0).then_some(change),
+            observed_ms: (seconds > 0.0).then(|| (seconds * 1000.0).round() as u64),
             per_hour,
             eta_ms,
         })
@@ -121,6 +129,12 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    pub fn start_with_strategy(&mut self, strategy: Strategy, custom_tactics: bool) {
+        self.start();
+        self.session.strategy = Some(strategy);
+        self.session.custom_tactics = custom_tactics;
+    }
+
     pub fn start(&mut self) {
         *self = Self::default();
         self.started = Some(Instant::now());
@@ -267,6 +281,43 @@ mod tests {
 
     fn event(node: &str, at: f64) -> NodeEvent {
         parse_event("Node.Action.Succeeded", &format!(r#"{{"name":"{node}"}}"#), at, at).unwrap()
+    }
+
+    #[test]
+    fn archives_strategy_and_per_resource_observation_times_but_accepts_old_history() {
+        let mut m = Metrics::default();
+        m.start_with_strategy(Strategy::AirProbe, true);
+        let sample = |time| {
+            Some(ResourceReading {
+                current: Some(500),
+                capacity: Some(1000),
+                read_at: Some(time),
+                current_failed: false,
+                capacity_failed: false,
+            })
+        };
+        m.resources([sample(10.0), None, None]);
+        m.resources([sample(120.0), sample(120.0), sample(120.0)]);
+        m.resources([None, sample(180.5), None]);
+        m.finish();
+        let mut wire = serde_json::to_value(m.snapshot()).unwrap();
+        assert_eq!(wire["strategy"], "air-probe");
+        assert_eq!(wire["customTactics"], true);
+        assert_eq!(wire["resources"][0]["observedMs"], 110000);
+        assert_eq!(wire["resources"][1]["observedMs"], 60500);
+        assert_eq!(wire["resources"][1]["net"], 0);
+        assert!(wire["resources"][2]["observedMs"].is_null());
+
+        wire.as_object_mut().unwrap().remove("strategy");
+        wire.as_object_mut().unwrap().remove("customTactics");
+        for resource in wire["resources"].as_array_mut().unwrap() {
+            resource.as_object_mut().unwrap().remove("observedMs");
+        }
+        let legacy: MetricsSnapshot = serde_json::from_value(wire).unwrap();
+        assert_eq!(legacy.strategy, None);
+        assert!(!legacy.custom_tactics);
+        assert_eq!(legacy.resources[0].observed_ms, None);
+        assert_eq!(legacy.resources[0].net, Some(0));
     }
 
     #[test]

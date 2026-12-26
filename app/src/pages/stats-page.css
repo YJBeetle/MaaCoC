@@ -39,3 +39,9 @@
 .report-hourly td span { position: absolute; inset: 4px 0 4px auto; opacity: .16; border-radius: 4px; }
 .report-gain { background: var(--md-sys-color-primary); }
 .report-loss { background: var(--md-sys-color-error); }
+.report-strategies table { min-width: 700px; }
+.report-strategies th:first-child { width: 19%; }
+.report-strategies th:nth-child(2), .report-strategies th:nth-child(3) { width: 8%; }
+.report-strategies th:nth-child(4) { width: 13%; }
+.report .report-strategies tbody th { white-space: normal; }
+.report-strategies small { display: block; margin-top: 3px; font-size: 11px; color: var(--md-sys-color-on-surface-variant); }
