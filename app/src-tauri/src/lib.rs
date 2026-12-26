@@ -4,6 +4,7 @@
 //! everything that matters is either unit-tested in Rust or verifiable in a
 //! browser against the same commands.
 
+mod history;
 mod metrics;
 mod run_log;
 mod watchdog;
@@ -134,6 +135,7 @@ pub enum TaskKind {
 struct Inner {
     task: Option<TaskKind>,
     metrics: metrics::Metrics,
+    history: history::History,
     watchdog: watchdog::Watchdog,
     pending: VecDeque<NodeEvent>,
     clear_ui_events: bool,
@@ -192,6 +194,7 @@ impl Inner {
             connection_failures: 0,
             task: None,
             metrics: Default::default(),
+            history: Default::default(),
             watchdog: Default::default(),
             pending: VecDeque::new(),
             clear_ui_events: false,
@@ -222,6 +225,7 @@ impl Inner {
     fn ended(&mut self) {
         if self.task.take() == Some(TaskKind::Farming) {
             self.metrics.finish();
+            self.history.record(self.metrics.snapshot());
         }
         self.started = None;
     }
@@ -304,6 +308,20 @@ fn apply_recording<R: Runtime>(inner: &mut Inner, app: &AppHandle<R>) -> Result<
         None
     };
     Ok(())
+}
+
+#[tauri::command]
+fn build_info() -> serde_json::Value {
+    serde_json::json!({
+        "revision": env!("MAACOC_REVISION"),
+        "builtAt": env!("MAACOC_BUILD_UNIX").parse::<u64>().unwrap_or_default(),
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+}
+
+#[tauri::command]
+async fn history(state: State<'_, AppState>) -> Result<Vec<metrics::MetricsSnapshot>, String> {
+    state.request(|inner| inner.history.list()).await
 }
 
 #[tauri::command]
@@ -887,10 +905,12 @@ pub fn run() {
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let mut inner = Inner::new(settings, log_dir);
+            inner.history = history::History::open(app.path().app_data_dir().ok());
             if let Some(dir) = dir {
                 match std::fs::create_dir_all(&dir).and_then(|_| RunLog::open(&dir)) {
                     Ok(mut log) => {
-                        let _ = log.message("app_start", env!("CARGO_PKG_VERSION"));
+                        let version = concat!(env!("CARGO_PKG_VERSION"), " · ", env!("MAACOC_REVISION"));
+                        let _ = log.message("app_start", version);
                         inner.run_log = Some(log);
                     }
                     Err(err) => eprintln!("MaaCoC 日志初始化失败: {err}"),
@@ -900,6 +920,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            build_info,
+            history,
+            watchdog::list_evidence,
+            watchdog::read_evidence,
             settings,
             save_settings,
             paths,
@@ -939,6 +963,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn build_info_uses_binary_metadata_and_unix_seconds() {
+        let info = build_info();
+        assert_eq!(info["revision"], env!("MAACOC_REVISION"));
+        assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(info["builtAt"], env!("MAACOC_BUILD_UNIX").parse::<u64>().unwrap());
+    }
+
+    #[test]
+    fn archive_only_completed_farming_sessions_once_per_stop_or_exit() {
+        let mut inner = Inner::new(Settings::default(), String::new());
+        for kind in [TaskKind::ReadArmy, TaskKind::ApplyArmy] {
+            inner.started(kind);
+            finish_task(&mut inner);
+        }
+        assert!(inner.history.list().unwrap().is_empty());
+        inner.started(TaskKind::Farming);
+        stop_task(&mut inner).unwrap();
+        close_device(&mut inner);
+        assert_eq!(inner.history.list().unwrap().len(), 1);
+        let mut exiting = Inner::new(Settings::default(), String::new());
+        exiting.started(TaskKind::Farming);
+        close_device(&mut exiting);
+        close_device(&mut exiting);
+        assert_eq!(exiting.history.list().unwrap().len(), 1);
+    }
+
+    #[test]
     fn background_finishes_and_bounds_events_without_an_ipc_poll() {
         let mut inner = Inner::new(Settings::default(), String::new());
         let assets = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets");
@@ -963,6 +1014,9 @@ mod tests {
         let metrics = serde_json::to_value(status.metrics).unwrap();
         assert_eq!(metrics["active"], false);
         assert_eq!(metrics["misses"], 500);
+        let history = tauri::async_runtime::block_on(state.request(|inner| inner.history.list())).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(serde_json::to_value(&history[0]).unwrap(), metrics);
         let events = state.events();
         assert_eq!(events.len(), 400);
         assert_eq!(events.last().unwrap().node, "StorageFullStop");
@@ -987,6 +1041,7 @@ mod tests {
         }
         assert_eq!(inner.phase, Phase::Idle);
         assert!(inner.task.is_none());
+        assert_eq!(inner.history.list().unwrap().len(), 1);
     }
 
     #[test]

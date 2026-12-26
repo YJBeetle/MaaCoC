@@ -1,4 +1,4 @@
-import type { Status } from "../api";
+import type { MetricsSnapshot, Status } from "../api";
 import { el } from "../dom";
 import "./stats-page.css";
 
@@ -38,6 +38,67 @@ function set(node: HTMLElement, value: string) {
   if (node.textContent !== value) node.textContent = value;
 }
 
+type ReportState = { status: Status; history?: MetricsSnapshot[]; historyError?: string };
+const sessionTime = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium", hourCycle: "h23" });
+const hourTime = new Intl.DateTimeFormat("zh-CN", {
+  month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+const dayTime = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
+
+function tableHead(labels: string[]) {
+  const table = el("table");
+  const row = table.createTHead().insertRow();
+  for (const text of labels) row.append(el("th", { text, scope: "col" }));
+  return table;
+}
+
+function dailyReport(history: MetricsSnapshot[]) {
+  const days = new Map<string, { runs: number; battles: number; ms: number; gains: (number | null)[] }>();
+  for (const run of history) {
+    if (!run.startedAtMs || run.active) continue;
+    const day = dayTime.format(run.startedAtMs);
+    const entry = days.get(day) ?? { runs: 0, battles: 0, ms: 0, gains: [null, null, null] };
+    entry.runs++;
+    entry.battles += run.battles;
+    entry.ms += run.elapsedMs;
+    run.resources.forEach(({ net }, i) => {
+      if (net != null) entry.gains[i] = (entry.gains[i] ?? 0) + net;
+    });
+    days.set(day, entry);
+  }
+  if (!days.size) return el("p", { text: "本次挂机结束后会自动加入每日汇总。" });
+  const table = tableHead(["开始日期", "挂机次数", "回营局数", "总时长", "金币净增", "圣水净增", "黑油净增"]);
+  const body = table.createTBody();
+  for (const [day, entry] of days) {
+    const row = body.insertRow();
+    row.append(el("th", { text: day, scope: "row" }));
+    for (const text of [String(entry.runs), String(entry.battles), duration(entry.ms),
+      ...entry.gains.map(n => n == null ? empty : signed.format(n))]) row.insertCell().textContent = text;
+  }
+  return table;
+}
+
+function hourlyReport(hours: NonNullable<MetricsSnapshot["hourly"]>) {
+  if (!hours.length) return el("p", { text: "取得两次有效仓库读数后显示小时趋势。" });
+  const peaks = [0, 1, 2].map(i => Math.max(1, ...hours.map(h => Math.abs(h.net[i] ?? 0))));
+  const table = tableHead(["时段起点", "金币", "圣水", "黑油"]);
+  const body = table.createTBody();
+  for (const hour of [...hours].reverse()) {
+    const row = body.insertRow();
+    row.append(el("th", { text: hourTime.format(hour.hourMs), scope: "row" }));
+    hour.net.forEach((net, i) => {
+      const cell = row.insertCell();
+      cell.textContent = net == null ? empty : signed.format(net);
+      if (net) {
+        const bar = el("span", { class: net < 0 ? "report-loss" : "report-gain", "aria-hidden": "true" });
+        bar.style.width = `${Math.abs(net) / peaks[i] * 100}%`;
+        cell.append(bar);
+      }
+    });
+  }
+  return table;
+}
+
 export class StatsPage {
   readonly element = el("div", { class: "column report" });
   private readonly title = el("h2");
@@ -49,9 +110,27 @@ export class StatsPage {
   private readonly hint = el("p");
   private readonly ratio = el("p");
   private rankKey = "";
+  private lastState?: ReportState;
+  private readonly picker = el("select", { "aria-label": "查看挂机场次" });
+  private readonly historyWarning = el("p", { class: "report-warning", role: "status" });
+  private readonly daily = el("div", { class: "report-scroll report-daily" });
+  private readonly hourly = el("div", { class: "report-scroll report-hourly" });
+  private archiveKey = "";
+  private hoursKey = "";
 
   constructor() {
-    this.element.prepend(this.title);
+    const header = el("div", { class: "report-header" });
+    header.append(this.title, this.picker);
+    this.picker.addEventListener("change", () => {
+      if (this.lastState) this.render(this.lastState);
+    });
+    const daily = el("details", { class: "card bordered report-block" });
+    daily.append(el("summary", { text: "每日汇总" }), this.daily,
+      el("p", { text: "本地保留最近 60 次已结束的挂机。跨日场次按开始日归入汇总，净增只合计有读数的资源。" }));
+    const trend = el("section", { class: "card bordered report-block" });
+    trend.append(el("h3", { text: "每小时净收益趋势" }), this.hourly,
+      el("p", { text: "同列条长按本场最大绝对变化缩放。相邻读数之差计入后一次读取所在时段，保留最近 48 个有数据的时段。" }));
+    this.element.prepend(header, this.historyWarning, daily);
     const resources = el("section", { class: "card bordered report-resources" });
     const table = el("table");
     table.createCaption().textContent = "仓库变化";
@@ -79,13 +158,38 @@ export class StatsPage {
       el("p", { text: "未命中最多的节点 · 流水线会依次尝试多个分支，未命中也可能是正常情况。" }),
       this.rank,
     );
-    this.element.append(resources, search, diagnostics);
+    this.element.append(resources, trend, search, diagnostics);
   }
 
-  render({ status }: { status: Status }) {
-    const data = status.metrics;
-    const started = data && (data.active || data.elapsedMs > 0);
-    set(this.title, !started ? "等待首次挂机" : data.active ? "本次挂机" : "上次挂机");
+  render(state: ReportState) {
+    const { status, history = [], historyError } = state;
+    this.lastState = state;
+    set(this.historyWarning, historyError || "");
+    const current = status.metrics;
+    const live = current && (current.active || current.startedAtMs || current.elapsedMs) ? current : undefined;
+    const archiveKey = JSON.stringify([live?.startedAtMs, live?.active, history.map(item => item.startedAtMs)]);
+    if (archiveKey !== this.archiveKey) {
+      this.archiveKey = archiveKey;
+      const previous = this.picker.value;
+      const latest = live ?? history[0];
+      const label = latest?.active ? "当前" : "最近";
+      const when = latest?.startedAtMs ? sessionTime.format(latest.startedAtMs) : "挂机";
+      const older = history.filter(run => run.startedAtMs && run.startedAtMs !== latest?.startedAtMs);
+      this.picker.replaceChildren(new Option(`${label} · ${when}`, ""),
+        ...older.map(run => new Option(`${sessionTime.format(run.startedAtMs)} · ${run.battles} 局`, String(run.startedAtMs))));
+      this.picker.hidden = !latest;
+      this.picker.value = older.some(run => String(run.startedAtMs) === previous) ? previous : "";
+      this.daily.replaceChildren(dailyReport(history));
+    }
+    const selected = history.find(item => item.startedAtMs === Number(this.picker.value));
+    const data = selected ?? live ?? history[0];
+    const hours = data?.hourly ?? [];
+    const keyHours = JSON.stringify(hours);
+    if (keyHours !== this.hoursKey) {
+      this.hoursKey = keyHours;
+      this.hourly.replaceChildren(hourlyReport(hours));
+    }
+    set(this.title, !data ? "等待首次挂机" : data.active ? "本次挂机" : selected ? "历史战果" : "上次挂机");
     set(this.summary[0], `${number.format(data?.battles ?? status.battles)} 局`);
     set(this.summary[1], duration(data?.elapsedMs ?? status.uptimeMs));
     set(this.summary[2], duration(data?.averageSearchMs));
@@ -96,9 +200,9 @@ export class StatsPage {
       set(rate, gain?.perHour == null ? empty : signed.format(gain.perHour));
       set(time, eta(gain?.etaMs));
     });
-    set(this.hint, started
+    set(this.hint, data
       ? "按首末两次有效仓库读数计算，含采集和消耗。间隔满 1 分钟后折算每小时收益，按最近读数估算剩余时间。"
-      : "开始挂机后自动统计。开启满仓检查可记录仓库变化，每次开始挂机会重置战果。");
+      : "开始挂机后自动统计。开启满仓检查可记录仓库变化，结束后自动保存战果。");
     const counts = data ? [data.skips, data.skips - data.unreadableSkips, data.unreadableSkips, data.retries] : [];
     this.searches.forEach((node, i) => set(node, number.format(counts[i] ?? 0)));
     const attempts = data?.lootAttempts ?? 0;

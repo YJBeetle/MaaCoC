@@ -50,7 +50,20 @@
 .settings-page .settings-error:empty { display: none; }
 .settings-page .settings-error, .settings-page .device-offline .hint,
 .settings-page #f-reset .k { color: var(--md-sys-color-error); }
-.settings-page #f-log .hint { user-select: text; cursor: text; }
+.settings-page #f-log .hint, .settings-page #f-version dd { user-select: text; cursor: text; }
+.settings-page #f-version dl {
+  margin: 0;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(110px, .7fr) minmax(115px, 1fr) minmax(180px, 1fr);
+  gap: 16px;
+}
+.settings-page #f-version dt { font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
+.settings-page #f-version dd {
+  margin: 5px 0 0;
+  font: 13px/1.45 ui-monospace, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
 .settings-page md-switch, .settings-page md-text-button, .settings-page .settings-sizes { flex-shrink: 0; }
 .settings-page .settings-sizes { display: flex; align-items: center; gap: 6px; }
 .settings-page md-outlined-select, .settings-page input {
@@ -73,7 +86,7 @@
   outline: 2px solid var(--md-sys-color-primary);
   outline-offset: 2px;
 }
-.settings-page dialog {
+.settings-page #f-reset dialog {
   max-width: 390px;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: 20px;
@@ -81,6 +94,6 @@
   color: inherit;
   padding: 22px;
 }
-.settings-page dialog::backdrop { background: rgb(0 0 0 / 48%); }
-.settings-page dialog p { font-size: 14px; line-height: 1.6; color: var(--md-sys-color-on-surface-variant); }
-.settings-page dialog > div { display: flex; justify-content: end; gap: 10px; }
+.settings-page #f-reset dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.settings-page #f-reset dialog p { font-size: 14px; line-height: 1.6; color: var(--md-sys-color-on-surface-variant); }
+.settings-page #f-reset dialog > div { display: flex; justify-content: end; gap: 10px; }

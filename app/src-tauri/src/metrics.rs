@@ -1,10 +1,23 @@
 //! Session totals are independent of the bounded UI timeline. The latest
 //! session survives stopping and viewing the army until the next farm starts.
 use maacoc_engine::{storage::ResourceReading, NodeEvent};
-use serde::Serialize;
-use std::{collections::BTreeMap, time::Instant};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    time::{Instant, SystemTime, UNIX_EPOCH},
+};
 
-#[derive(Clone, Debug, Default, Serialize)]
+const HOUR_MS: u64 = 3_600_000;
+const HOURS: usize = 48;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HourlyGain {
+    hour_ms: u64,
+    net: [Option<i64>; 3],
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResourceGain {
     net: Option<i64>,
@@ -12,10 +25,12 @@ pub struct ResourceGain {
     eta_ms: Option<u64>,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetricsSnapshot {
-    active: bool,
+    pub(super) active: bool,
+    pub(super) started_at_ms: u64,
+    hourly: Vec<HourlyGain>,
     elapsed_ms: u64,
     pub battles: usize,
     average_search_ms: Option<u64>,
@@ -109,6 +124,10 @@ impl Metrics {
     pub fn start(&mut self) {
         *self = Self::default();
         self.started = Some(Instant::now());
+        self.session.started_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
     }
 
     pub fn finish(&mut self) {
@@ -142,6 +161,30 @@ impl Metrics {
         }
         for (index, reading) in readings.into_iter().enumerate() {
             if let Some(gain) = reading.and_then(|r| self.samples[index].record(r)) {
+                // Attribute a measured change to the hour of its later sample.
+                // A long gap is never interpolated into invented hourly data.
+                if let Some(net) = gain.net {
+                    let delta = net - self.session.resources[index].net.unwrap_or_default();
+                    let time = self.samples[index].last.unwrap();
+                    let hour_ms = (time * 1000.0) as u64 / HOUR_MS * HOUR_MS;
+                    let hours = &mut self.session.hourly;
+                    let slot = hours
+                        .binary_search_by_key(&hour_ms, |h| h.hour_ms)
+                        .unwrap_or_else(|at| {
+                            hours.insert(
+                                at,
+                                HourlyGain {
+                                    hour_ms,
+                                    net: [None; 3],
+                                },
+                            );
+                            at
+                        });
+                    *hours[slot].net[index].get_or_insert(0) += delta;
+                    if hours.len() > HOURS {
+                        hours.remove(0);
+                    }
+                }
                 self.session.resources[index] = gain;
             }
         }
@@ -294,6 +337,40 @@ mod tests {
         assert!(!result.active);
         m.start();
         assert_eq!(m.snapshot().misses, 0);
+    }
+
+    #[test]
+    fn hourly_net_uses_later_read_and_retains_session_totals_after_eviction() {
+        let mut m = Metrics::default();
+        m.start();
+        let mut r = ResourceReading {
+            current: Some(10),
+            capacity: None,
+            read_at: Some(3599.0),
+            current_failed: false,
+            capacity_failed: false,
+        };
+        m.resources([Some(r), None, None]);
+        for (time, value) in [(3600.0, 20), (3605.0, 16), (7200.0, 9)] {
+            r.read_at = Some(time);
+            r.current = Some(value);
+            m.resources([Some(r), None, None]);
+            m.resources([Some(r), None, None]);
+        }
+        let data = m.snapshot();
+        assert_eq!(data.hourly.len(), 2);
+        assert_eq!(data.hourly[0].hour_ms, HOUR_MS);
+        assert_eq!(data.hourly[0].net, [Some(6), None, None]);
+        assert_eq!(data.hourly[1].net[0], Some(-7));
+        for hour in 3..=50 {
+            r.read_at = Some(hour as f64 * 3600.0);
+            r.current = Some(hour * 10);
+            m.resources([Some(r), None, None]);
+        }
+        let data = m.snapshot();
+        assert_eq!(data.hourly.len(), HOURS);
+        assert_eq!(data.hourly[0].hour_ms, 3 * HOUR_MS);
+        assert_eq!(data.resources[0].net, Some(490));
     }
 
     #[test]

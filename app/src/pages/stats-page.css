@@ -26,3 +26,16 @@
 .report p { margin-top: 10px; line-height: 1.6; }
 .report-rank { margin-top: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 36px; }
 .report-rank div { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
+.report-header { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.report-header select { font: inherit; font-size: 13px; padding: 8px 12px; color: inherit; background: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: 8px; }
+.report :is(select,summary):focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
+.report .report-warning { color: var(--md-sys-color-error); }
+.report .report-warning:empty { display: none; }
+.report-scroll { max-height: 226px; overflow: auto; margin-top: 6px; }
+.report-scroll thead th { position: sticky; top: 0; z-index: 1; background: var(--md-sys-color-surface-container); }
+.report .report-scroll td, .report .report-scroll tbody th { font-size: 13px; font-weight: 400; white-space: nowrap; }
+.report-daily table { min-width: 680px; }
+.report-hourly td { position: relative; padding-right: 6px; }
+.report-hourly td span { position: absolute; inset: 4px 0 4px auto; opacity: .16; border-radius: 4px; }
+.report-gain { background: var(--md-sys-color-primary); }
+.report-loss { background: var(--md-sys-color-error); }

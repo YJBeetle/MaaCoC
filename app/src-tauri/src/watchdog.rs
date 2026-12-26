@@ -1,12 +1,14 @@
 //! Guard the existing farming task. Never start a second controller or repost a
 //! task: either would discard the skip budget and could undo a full-storage stop.
-use maacoc_engine::{NodeEvent, Runner};
+use base64::Engine as _;
+use maacoc_engine::{frames::png_size, NodeEvent, Runner};
 use std::{
     fs::{self, File},
-    io::{self, Write},
-    path::Path,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tauri::Manager;
 
 const GRACE: Duration = Duration::from_secs(45);
 const MAX_GAP: Duration = Duration::from_secs(15);
@@ -168,8 +170,109 @@ impl Watchdog {
     }
 }
 
-// Only delete files created by this module. Never walk a symlink or a user's
-// recording directory. A missing/oversized cache must not prevent shutdown.
+// The viewer and retention policy use the same allowlist. A client-provided
+// identifier is never interpreted as a filesystem path.
+fn images(dir: &Path) -> io::Result<Vec<(u64, PathBuf, u64)>> {
+    if !dir.try_exists()? {
+        return Ok(Vec::new());
+    }
+    if !dir.symlink_metadata()?.is_dir() {
+        return Err(io::Error::other("异常画面路径不是普通目录"));
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(stamp) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("stall-"))
+            .and_then(|s| s.strip_suffix(".png"))
+            .and_then(|s| s.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if name.to_string_lossy() == format!("stall-{stamp}.png") && entry.file_type()?.is_file() {
+            let size = entry.metadata()?.len();
+            files.push((stamp, entry.path(), size));
+        }
+    }
+    files.sort_unstable();
+    Ok(files)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceItem {
+    id: String,
+    captured_at_ms: u64,
+    bytes: u64,
+}
+
+fn list(root: &Path) -> io::Result<Vec<EvidenceItem>> {
+    let mut remaining = MAX_BYTES;
+    Ok(images(&root.join("watchdog"))?
+        .into_iter()
+        .rev()
+        .filter_map(|(stamp, _, bytes)| {
+            if bytes == 0 || bytes > remaining {
+                return None;
+            }
+            remaining -= bytes;
+            Some(EvidenceItem {
+                id: stamp.to_string(),
+                captured_at_ms: stamp / 1_000_000,
+                bytes,
+            })
+        })
+        .take(MAX_IMAGES)
+        .collect())
+}
+
+fn read(root: &Path, id: &str) -> io::Result<String> {
+    let item = list(root)?
+        .into_iter()
+        .find(|item| item.id == id)
+        .ok_or_else(|| io::Error::other("截图已被清理，请刷新列表"))?;
+    let path = root.join("watchdog").join(format!("stall-{}.png", item.id));
+    let info = path.symlink_metadata()?;
+    if !info.is_file() {
+        return Err(io::Error::other("截图不是普通文件"));
+    }
+    let file = File::open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current = file.metadata()?;
+        if info.dev() != current.dev() || info.ino() != current.ino() || current.nlink() != 1 {
+            return Err(io::Error::other("截图文件已改变"));
+        }
+    }
+    let mut image = Vec::new();
+    file.take(item.bytes + 1).read_to_end(&mut image)?;
+    let (width, height) = png_size(&image);
+    if image.len() as u64 != item.bytes
+        || !(1..=4096).contains(&width)
+        || !(1..=4096).contains(&height)
+        || !image.ends_with(b"IEND\xae\x42\x60\x82")
+    {
+        return Err(io::Error::other("截图不完整或尺寸无效"));
+    }
+    Ok(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(image)
+    ))
+}
+
+#[tauri::command]
+pub async fn list_evidence<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Vec<EvidenceItem>, String> {
+    list(&app.path().app_log_dir().map_err(|err| err.to_string())?).map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn read_evidence<R: tauri::Runtime>(app: tauri::AppHandle<R>, id: String) -> Result<String, String> {
+    read(&app.path().app_log_dir().map_err(|err| err.to_string())?, &id).map_err(|err| err.to_string())
+}
+
 fn save(root: &Path, frame: &[u8]) -> io::Result<String> {
     let mut bytes = frame.len() as u64;
     if bytes > MAX_BYTES || frame.is_empty() {
@@ -177,28 +280,10 @@ fn save(root: &Path, frame: &[u8]) -> io::Result<String> {
     }
     let dir = root.join("watchdog");
     fs::create_dir_all(&dir)?;
-    if !dir.symlink_metadata()?.is_dir() {
-        return Err(io::Error::other("异常画面路径不是普通目录"));
+    let files = images(&dir)?;
+    for (_, _, size) in &files {
+        bytes = bytes.saturating_add(*size);
     }
-    let mut files = Vec::new();
-    for entry in fs::read_dir(&dir)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(stamp) = name
-            .to_str()
-            .and_then(|s| s.strip_prefix("stall-"))
-            .and_then(|s| s.strip_suffix(".png"))
-            .and_then(|s| s.parse::<u128>().ok())
-        else {
-            continue;
-        };
-        if entry.file_type()?.is_file() {
-            let size = entry.metadata()?.len();
-            bytes = bytes.saturating_add(size);
-            files.push((stamp, entry.path(), size));
-        }
-    }
-    files.sort_unstable();
     let mut remaining = files.len();
     for (_, path, size) in files {
         if remaining < MAX_IMAGES && bytes <= MAX_BYTES {
@@ -318,6 +403,41 @@ mod tests {
                 assert!(!choices[..index].iter().any(|entry| entry == "AttackStart"));
             }
         }
+    }
+
+    #[test]
+    fn viewer_only_reads_a_retained_png_by_id() -> io::Result<()> {
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("maacoc-evidence-{stamp}"));
+        assert!(list(&root)?.is_empty());
+        let dir = root.join("watchdog");
+        fs::create_dir_all(&dir)?;
+        let png =
+            fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/frames/0003-FindUnit.png"))?;
+        fs::write(dir.join("manual.png"), &png)?;
+        fs::write(dir.join("stall-123000000.png"), &png)?;
+        fs::write(dir.join("stall-124000000.png"), b"bad")?;
+        File::create(dir.join("stall-125000000.png"))?.set_len(MAX_BYTES + 1)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("manual.png"), dir.join("stall-126000000.png"))?;
+        let items = list(&root)?;
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].captured_at_ms, 124);
+        assert_eq!(items[1].bytes, png.len() as u64);
+        let url = read(&root, &items[1].id)?;
+        assert_eq!(
+            url,
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            )
+        );
+        for invalid in ["../manual.png", "0123000000", "124000000", "125000000", "126000000"] {
+            assert!(read(&root, invalid).is_err());
+        }
+        fs::remove_file(dir.join("stall-123000000.png"))?;
+        assert!(read(&root, &items[1].id).is_err());
+        fs::remove_dir_all(root)
     }
 
     #[test]

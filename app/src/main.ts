@@ -14,7 +14,7 @@ import "@material/web/switch/switch.js";
 import "@material/web/select/outlined-select.js";
 import "@material/web/select/select-option.js";
 
-import type { ArmyCard, EngineApi, Frame, NodeEvent, Paths, Phase, Settings, Status } from "./api";
+import type { ArmyCard, BuildInfo, MetricsSnapshot, EngineApi, Frame, NodeEvent, Paths, Phase, Settings, Status } from "./api";
 import { DEFAULT_SETTINGS, formatUptime } from "./api";
 import { applyTheme } from "./theme";
 import { el } from "./dom";
@@ -38,6 +38,9 @@ const idle: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, curre
 const state = {
   page: "run" as "run" | "stats" | "settings" | "army",
   status: idle,
+  buildInfo: null as BuildInfo | null,
+  history: [] as MetricsSnapshot[],
+  historyError: "",
   settings: { ...DEFAULT_SETTINGS } as Settings,
   events: [] as NodeEvent[],
   frame: null as Frame | null,
@@ -64,6 +67,10 @@ async function loadApi(): Promise<EngineApi> {
     const call = <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
     return {
       mode: "tauri",
+      buildInfo: () => call("build_info"),
+      history: () => call("history"),
+      listEvidence: () => call("list_evidence"),
+      readEvidence: id => call("read_evidence", { id }),
       devices: () => call("devices"),
       nodes: () => call("nodes"),
       armyCards: () => call("army_cards"),
@@ -149,7 +156,11 @@ async function operateArmy(action: "read" | "apply") {
 
 const armyPage = new ArmyPage(save, () => operateArmy("apply"), toggleRun, () => operateArmy("read"));
 const statsPage = new StatsPage();
-const settingsPage = new SettingsPage(persist, { refreshDevices, changeScreenSize });
+const settingsPage = new SettingsPage(persist, {
+  refreshDevices, changeScreenSize,
+  listEvidence: () => api.listEvidence(),
+  readEvidence: id => api.readEvidence(id),
+});
 
 function clearFrame() {
   state.frame = null;
@@ -304,7 +315,10 @@ async function toggleRun() {
   try {
     if (!stopping) await writes.idle();
     state.status = stopping ? await api.stop() : await api.start();
-    if (stopping) armyAction = null;
+    if (stopping) {
+      armyAction = null;
+      void refreshHistory();
+    }
   } catch (err) {
     state.runError = String(err);
   } finally {
@@ -313,7 +327,23 @@ async function toggleRun() {
   }
 }
 
+let historyRequest = 0;
+async function refreshHistory() {
+  const request = ++historyRequest;
+  try {
+    const history = await api.history();
+    if (request !== historyRequest) return;
+    state.history = history;
+    state.historyError = "";
+  } catch (err) {
+    if (request !== historyRequest) return;
+    state.historyError = String(err);
+  }
+  if (state.page === "stats") render();
+}
+
 function go(page: string) {
+  if (page === "stats") void refreshHistory();
   state.page = page as typeof state.page;
   for (const item of document.querySelectorAll<HTMLElement>(".rail-item")) {
     item.setAttribute("aria-current", String(item.dataset.page === page));
@@ -389,6 +419,7 @@ async function tick() {
   try {
     const status = await api.status();
     if (current !== generation) return;
+    if (state.status.metrics?.active && !status.metrics?.active) void refreshHistory();
     if (status.phase === "idle" || status.phase === "connecting" || status.phase === "error") {
       if (state.status.phase !== status.phase) {
         if (status.phase === "idle" && state.status.phase !== "connecting") {
@@ -456,6 +487,7 @@ async function boot() {
   window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
     if (state.settings.themeMode === "system") applyTheme("system");
   });
+  state.buildInfo = await api.buildInfo().catch(() => null);
   buildShell();
   window.addEventListener("pagehide", () => runPage.dispose(), { once: true });
   state.paths = await api.paths();

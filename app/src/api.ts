@@ -36,7 +36,11 @@ export type Phase = "idle" | "connecting" | "ready" | "running" | "error";
 
 export interface ResourceReading { current: number | null; capacity: number | null; readAt: number | null; currentFailed: boolean; capacityFailed: boolean; }
 
+export interface BuildInfo { version: string; revision: string; builtAt: number }
+
 export interface MetricsSnapshot {
+  startedAtMs?: number;
+  hourly?: { hourMs: number; net: (number | null)[] }[];
   lootAttempts?: number;
   lootReads?: number;
   active: boolean;
@@ -112,7 +116,11 @@ export interface Paths {
   logDir: string;
 }
 
-export interface EngineApi {
+import type { EvidenceApi } from "./pages/evidence";
+
+export interface EngineApi extends EvidenceApi {
+  buildInfo(): Promise<BuildInfo>;
+  history(): Promise<MetricsSnapshot[]>;
   readonly mode: "tauri" | "mock";
   devices(): Promise<DeviceItem[]>;
   nodes(): Promise<string[]>;

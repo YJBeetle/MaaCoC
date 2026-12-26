@@ -4,9 +4,10 @@ import { el } from "../dom";
 import { type ThemeMode } from "../theme";
 import type { SettingsPatch } from "../session";
 import { version as appVersion } from "../../package.json";
+import { EvidenceViewer, type EvidenceApi } from "./evidence";
 import "./settings-page.css";
 
-interface SettingsActions {
+interface SettingsActions extends EvidenceApi {
   refreshDevices(): Promise<void>;
   changeScreenSize(reset: boolean): Promise<void>;
 }
@@ -14,6 +15,7 @@ interface SettingsActions {
 interface SettingsPageState {
   status: Status;
   paths: Paths;
+  buildInfo: { version: string; revision: string; builtAt: number } | null;
   sizeBusy: boolean;
   linking: boolean;
   runAction: "starting" | "stopping" | null;
@@ -60,7 +62,7 @@ const groups = [
   ]],
   ["strategy", "战斗", "swords", "战斗策略", ["strategy", "tactics"]],
   ["look", "界面", "palette", "界面与预览", ["theme", "interval"]],
-  ["advanced", "高级与诊断", "troubleshoot", "高级与诊断", ["entry", "misses", "overlay", "record", "log", "version", "reset"]],
+  ["advanced", "高级与诊断", "troubleshoot", "高级与诊断", ["version", "entry", "misses", "overlay", "record", "log", "reset"]],
 ] as const;
 
 function buildSettingsPage(): HTMLElement {
@@ -121,6 +123,10 @@ export class SettingsPage {
   private readonly setSize = el("md-outlined-button", { text: "设为 1080×1920" });
   private readonly resetSize = el("md-text-button", { text: "恢复默认" });
   private readonly reset = el("md-text-button", { text: "重置" });
+  private readonly version = el("dd");
+  private readonly revision = el("dd");
+  private readonly builtAt = el("dd");
+  private buildKey = "";
 
   constructor(private persist: (next: SettingsPatch) => Promise<void>, actions: SettingsActions) {
     this.element.querySelector("#card-device header")!.append(this.refresh);
@@ -146,7 +152,30 @@ export class SettingsPage {
     this.resetSize.addEventListener("click", () => void actions.changeScreenSize(true));
     sizes.append(this.setSize, this.resetSize);
     this.fieldOf("f-size", "设备分辨率", "连接设备后可调整。")!.append(sizes);
+    const build = el("dl");
+    for (const [label, value] of [
+      ["应用版本", this.version], ["提交号", this.revision], ["构建时间（本地）", this.builtAt],
+    ] as const) {
+      const pair = el("div");
+      pair.append(el("dt", { text: label }), value);
+      build.append(pair);
+    }
+    this.element.querySelector("#f-version")!.append(build);
+    this.element.querySelector("#f-log")!.before(new EvidenceViewer(actions).element);
     this.setupReset();
+  }
+
+  private renderBuild({ buildInfo, mode }: SettingsPageState) {
+    const key = JSON.stringify([mode, buildInfo]);
+    if (key === this.buildKey) return;
+    this.buildKey = key;
+    const date = new Date((buildInfo?.builtAt ?? 0) * 1000);
+    this.version.textContent = (buildInfo?.version || appVersion) + (mode === "mock" ? " · 模拟" : "");
+    this.revision.textContent = buildInfo?.revision || "未知";
+    this.builtAt.textContent = date.getTime() > 0
+      ? date.toLocaleString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+      : "未知";
   }
 
   private setupReset() {
@@ -354,16 +383,7 @@ export class SettingsPage {
     );
 
     this.fieldOf("f-log", "日志目录", state.paths.logDir || "暂未获取");
-    const version = this.fieldOf("f-version", "版本");
-    if (version) {
-      let text = version.querySelector("code");
-      if (!text) {
-        text = el("code");
-        version.appendChild(text);
-      }
-      const textValue = `${appVersion} · ${state.mode}`;
-      if (text.textContent !== textValue) text.textContent = textValue;
-    }
+    this.renderBuild(state);
     this.reset.toggleAttribute("disabled", busy || state.status.phase === "ready");
   }
 }

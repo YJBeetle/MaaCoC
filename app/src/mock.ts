@@ -57,6 +57,8 @@ export function createMockApi(): EngineApi {
   if (new URLSearchParams(location.search).get("metrics") === "sample") {
     settings.lootFilter = { ...settings.lootFilter, enabled: true };
     status.metrics = {
+      startedAtMs: Date.now() - 2460000,
+      hourly: [{ hourMs: Math.floor(Date.now() / 3600000) * 3600000, net: [4176000, 5605456, 63720] }],
       active: true, elapsedMs: 2460000, battles: 14, averageSearchMs: 17400, averageBattleMs: 121000,
       lootReads: 31, lootAttempts: 38, skips: 19, unreadableSkips: 2, retries: 5, failures: 1, recoveries: 1, reconnects: 1,
       hits: 1789, misses: 3465, topMisses: [["FindNext", 121], ["FindUnit", 96], ["WaitingEnd", 81]],
@@ -85,6 +87,18 @@ export function createMockApi(): EngineApi {
 
   return {
     mode: "mock",
+    async buildInfo() { return { version: "dev", revision: "mock", builtAt: Math.floor(Date.now() / 1000) }; },
+    async listEvidence() {
+      return new URLSearchParams(location.search).get("evidence") === "sample"
+        ? [{ id: "sample", capturedAtMs: Date.now(), bytes: frame.dataUrl.length }] : [];
+    },
+    async readEvidence() { return frame.dataUrl; },
+    async history() {
+      const m = status.metrics;
+      if (!m?.startedAtMs) return [];
+      return [{ ...m, active: false, startedAtMs: m.startedAtMs - 86400000,
+        hourly: m.hourly?.map(h => ({ ...h, hourMs: h.hourMs - 86400000 })) }];
+    },
     async devices() {
       return [{ label: "模拟设备", address: "preview" }];
     },
