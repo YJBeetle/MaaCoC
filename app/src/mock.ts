@@ -54,6 +54,20 @@ export function createMockApi(): EngineApi {
       { current: null, capacity: null, readAt: null, currentFailed: true, capacityFailed: true },
     ];
   }
+  if (new URLSearchParams(location.search).get("metrics") === "sample") {
+    settings.lootFilter = { ...settings.lootFilter, enabled: true };
+    status.metrics = {
+      active: true, elapsedMs: 2460000, battles: 14, averageSearchMs: 17400, averageBattleMs: 121000,
+      lootReads: 31, lootAttempts: 38, skips: 19, unreadableSkips: 2, retries: 5, failures: 1, recoveries: 1, reconnects: 1,
+      hits: 1789, misses: 3465, topMisses: [["FindNext", 121], ["FindUnit", 96], ["WaitingEnd", 81]],
+      resources: [
+        { net: 4176000, perHour: 6111220, etaMs: 0 },
+        { net: 5605456, perHour: 8203106, etaMs: 1136247 },
+        { net: 63720, perHour: 93249, etaMs: 3287381 },
+      ],
+    };
+    status.latestLoot = { amounts: [1586054, 909144, 7302], decision: "attack", skips: 0, maxSkips: 30 };
+  }
   let cursor = 0;
   let clock = 0;
 
@@ -113,20 +127,20 @@ export function createMockApi(): EngineApi {
       // Exercise feedback during a slow native command without touching a phone.
       if (new URLSearchParams(location.search).get("slowRun") === "1") await new Promise(resolve => setTimeout(resolve, 8000));
       if (new URLSearchParams(location.search).get("startError") === "1") throw new Error("模拟启动失败，请重试");
-      status = { ...status, phase: "running" };
+      status = { ...status, phase: "running", taskKind: "farming" };
       cursor = 0;
       clock = 0;
       return status;
     },
     async stop() {
       if (new URLSearchParams(location.search).get("slowRun") === "1") await new Promise(resolve => setTimeout(resolve, 8000));
-      status = { ...status, phase: "ready" };
+      status = { ...status, phase: "ready", taskKind: null };
       return status;
     },
     async status() {
       if (status.phase === "running") {
         clock += 0.25;
-        status = { ...status, uptimeMs: clock * 1000 };
+        status = { ...status, uptimeMs: (status.metrics?.elapsedMs ?? 0) + clock * 1000 };
       }
       return status;
     },

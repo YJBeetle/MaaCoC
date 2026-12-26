@@ -2,6 +2,7 @@ export interface ArmyCard { id: string; group: string; name: string; preview: st
 export interface ArmyPlan { entries: { id: string; count: number }[]; }
 
 export interface LootFilter {
+  adaptToStorage: boolean;
   enabled: boolean;
   minGold: number;
   minElixir: number;
@@ -35,7 +36,31 @@ export type Phase = "idle" | "connecting" | "ready" | "running" | "error";
 
 export interface ResourceReading { current: number | null; capacity: number | null; readAt: number | null; currentFailed: boolean; capacityFailed: boolean; }
 
+export interface MetricsSnapshot {
+  lootAttempts?: number;
+  lootReads?: number;
+  active: boolean;
+  elapsedMs: number;
+  battles: number;
+  averageSearchMs: number | null;
+  averageBattleMs: number | null;
+  skips: number;
+  unreadableSkips: number;
+  retries: number;
+  failures: number;
+  recoveries: number;
+  reconnects: number;
+  hits: number;
+  misses: number;
+  topMisses: [string, number][];
+  resources: { net: number | null; perHour: number | null; etaMs: number | null }[];
+}
+
 export interface Status {
+  metrics?: MetricsSnapshot;
+  taskKind?: "farming" | "readArmy" | "applyArmy" | null;
+  connectionFailures?: number;
+  watchdogWarning?: string | null;
   phase: Phase;
   detail: string;
   taskError?: string;
@@ -75,6 +100,7 @@ export interface DeviceItem {
 }
 
 export interface Frame {
+  receivedAt?: number;
   dataUrl: string;
   width: number;
   height: number;
@@ -114,7 +140,7 @@ export const DEFAULT_SETTINGS: Settings = {
   strategy: "spells-first",
   tactics: { enabled: false, prepareCamera: false, steps: [] },
   stopWhenFull: true,
-  lootFilter: { enabled: false, minGold: 0, minElixir: 0, minDark: 0, minGoldElixir: 1000000, matchAny: true, maxSkips: 30 },
+  lootFilter: { adaptToStorage: false, enabled: false, minGold: 0, minElixir: 0, minDark: 0, minGoldElixir: 1000000, matchAny: true, maxSkips: 30 },
   entry: "Main",
   preferredDevice: null,
   autoStart: false,

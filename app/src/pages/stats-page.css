@@ -1,0 +1,28 @@
+.report { font-variant-numeric: tabular-nums; }
+.report h2, .report h3, .report p, .report dl, .report dd { margin: 0; }
+.report h2 { font-size: 18px; font-weight: 500; }
+.report h3, .report summary, .report caption { font-size: 15px; font-weight: 500; }
+.report p, .report dt, .report thead th, .report-rank {
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.report-counters { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.report dd { font-size: 20px; font-weight: 500; margin-top: 6px; }
+.report > .report-counters { margin-bottom: 4px; }
+.report > .report-counters dd { font-size: 26px; }
+.report > .report-counters > :first-child dd { color: var(--md-sys-color-primary); }
+.report-block, .report-resources { padding: 16px 20px; }
+.report summary { cursor: pointer; }
+.report-block .report-counters { margin-top: 16px; }
+.report table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+.report caption { text-align: left; padding-bottom: 6px; }
+.report th { font-size: 14px; font-weight: 400; text-align: left; }
+.report td, .report th { padding: 10px 0; }
+.report tbody tr { border-top: 1px solid var(--md-sys-color-outline-variant); }
+.report th:not(:first-child), .report td { text-align: right; }
+.report td { font-size: 16px; font-weight: 500; }
+.report td:last-child { font-size: 14px; font-weight: 400; }
+.report md-icon { --md-icon-size: 18px; vertical-align: middle; margin-right: 8px; color: var(--md-sys-color-primary); }
+.report p { margin-top: 10px; line-height: 1.6; }
+.report-rank { margin-top: 8px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 36px; }
+.report-rank div { display: flex; justify-content: space-between; gap: 12px; overflow-wrap: anywhere; }
