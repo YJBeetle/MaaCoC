@@ -1,8 +1,8 @@
 //! Compare village resource counters with the capacity tooltip, never a bar estimate.
 use maa_framework::{custom::FnRecognition, resource::Resource};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
-use serde::Serialize;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,7 +15,10 @@ pub struct ResourceReading {
 }
 
 fn read_time() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
 }
 
 #[derive(Clone, Default)]
@@ -25,6 +28,24 @@ impl CapacityCache {
     pub fn readings(&self) -> [Option<ResourceReading>; 3] {
         *self.1.lock().unwrap()
     }
+
+    /// Only a recent, complete village check can relax the loot thresholds.
+    /// Historical readings kept for display and failed OCR must not do so.
+    pub(crate) fn remaining_room(&self) -> Option<[u64; 3]> {
+        let mut room = [0; 3];
+        let now = read_time();
+        for (slot, reading) in room.iter_mut().zip(self.readings()) {
+            let reading = reading?;
+            if reading.current_failed || reading.capacity_failed || !(0.0..=120.0).contains(&(now - reading.read_at?)) {
+                return None;
+            }
+            // A reward can overflow a warehouse. Avoid interpreting an ambiguous
+            // overflow (or an OCR digit error) as a reason to drop a threshold.
+            *slot = reading.capacity?.checked_sub(reading.current?)?;
+        }
+        // Only the separate fresh tooltip confirmation can stop the task.
+        (room != [0; 3]).then_some(room)
+    }
     fn observe(&self, index: usize, current: Option<u64>, capacity: Option<u64>, check_capacity: bool) {
         if let Some(max) = capacity {
             self.0.lock().unwrap()[index] = Some(max);
@@ -32,8 +53,11 @@ impl CapacityCache {
         let max = self.0.lock().unwrap()[index];
         let mut readings = self.1.lock().unwrap();
         let reading = readings[index].get_or_insert(ResourceReading {
-            current: None, capacity: max, read_at: None,
-            current_failed: false, capacity_failed: false,
+            current: None,
+            capacity: max,
+            read_at: None,
+            current_failed: false,
+            capacity_failed: false,
         });
         reading.current_failed = current.is_none();
         if let Some(value) = current {
@@ -41,7 +65,9 @@ impl CapacityCache {
             reading.read_at = Some(read_time());
         }
         reading.capacity = max;
-        if check_capacity { reading.capacity_failed = capacity.is_none(); }
+        if check_capacity {
+            reading.capacity_failed = capacity.is_none();
+        }
     }
 
     pub fn reset(&self) {
@@ -60,11 +86,19 @@ pub(crate) fn number(text: &str) -> Option<u64> {
         let groups: Vec<_> = grouped.split(['.', ',', '-']).collect();
         // OCR sometimes drops a grouping separator (31.000000) or reads it as '-'.
         // Require complete three-digit groups; never accept decimal fractions.
-        if groups[0].is_empty() || groups.iter().skip(1).any(|g| g.is_empty() || g.len() % 3 != 0) {
+        if groups[0].is_empty()
+            || groups
+                .iter()
+                .skip(1)
+                .any(|g| g.is_empty() || !g.len().is_multiple_of(3))
+        {
             return None;
         }
     }
-    let compact: String = grouped.chars().filter(|c| *c != ',' && *c != '.' && *c != '-').collect();
+    let compact: String = grouped
+        .chars()
+        .filter(|c| *c != ',' && *c != '.' && *c != '-')
+        .collect();
     if compact.is_empty() || !compact.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -98,7 +132,9 @@ fn counter_values(detail: &Value) -> [Option<u64>; 3] {
         for item in detail["filtered"].as_array()? {
             let rect = item["box"].as_array()?;
             let y = rect.get(1)?.as_i64()? + rect.get(3)?.as_i64()? / 2;
-            if (y - center).abs() > 10 { continue; }
+            if (y - center).abs() > 10 {
+                continue;
+            }
             let x = rect.first()?.as_i64()?;
             let right = x + rect.get(2)?.as_i64()?;
             let text = item["text"].as_str()?;
@@ -107,13 +143,15 @@ fn counter_values(detail: &Value) -> [Option<u64>; 3] {
         }
         parts.sort_by_key(|p| p.0);
         let right = parts.last()?.1;
-        if !(1160..=1185).contains(&right) { return None; }
+        if !(1160..=1185).contains(&right) {
+            return None;
+        }
         let mut digits = String::new();
         for (i, &(x, _, text)) in parts.iter().enumerate() {
             let group: String = text.chars().filter(|c| c.is_ascii_digit()).collect();
             // OCR can split a counter at the boundary between a filled and
             // empty bar. Join only adjacent, complete thousands groups.
-            if i > 0 && (!(0..=12).contains(&(x - parts[i-1].1)) || group.len() % 3 != 0) {
+            if i > 0 && (!(0..=12).contains(&(x - parts[i - 1].1)) || !group.len().is_multiple_of(3)) {
                 return None;
             }
             digits.push_str(&group);
@@ -127,28 +165,45 @@ fn capacity_value(detail: &Value) -> Option<u64> {
     let items = detail["filtered"].as_array()?;
     let mut values = Vec::new();
     for label in items {
-        if label["score"].as_f64()? < 0.9 { continue; }
+        if label["score"].as_f64()? < 0.9 {
+            continue;
+        }
         let text = label["text"].as_str()?;
-        if let Some(value) = capacity(text) { values.push(value); continue; }
-        if !is_capacity_label(text) { continue; }
+        if let Some(value) = capacity(text) {
+            values.push(value);
+            continue;
+        }
+        if !is_capacity_label(text) {
+            continue;
+        }
         let rect = label["box"].as_array()?;
         let right = rect[0].as_i64()? + rect[2].as_i64()?;
-        let center = rect[1].as_i64()? + rect[3].as_i64()?/2;
+        let center = rect[1].as_i64()? + rect[3].as_i64()? / 2;
         for amount in items {
-            let Some(value) = ocr_number(amount) else { continue; };
+            let Some(value) = ocr_number(amount) else {
+                continue;
+            };
             let r = amount["box"].as_array()?;
-            let y = r[1].as_i64()? + r[3].as_i64()?/2;
-            if r[0].as_i64()? >= right - 12 && (y-center).abs() <= 6
-                && (1_000..=1_000_000_000).contains(&value) { values.push(value); }
+            let y = r[1].as_i64()? + r[3].as_i64()? / 2;
+            if r[0].as_i64()? >= right - 12 && (y - center).abs() <= 6 && (1_000..=1_000_000_000).contains(&value) {
+                values.push(value);
+            }
         }
     }
     (values.len() == 1).then(|| values[0])
 }
 
-fn read_counters(context: &maa_framework::context::Context, image: &maa_framework::buffer::MaaImageBuffer) -> [Option<u64>; 3] {
+fn read_counters(
+    context: &maa_framework::context::Context,
+    image: &maa_framework::buffer::MaaImageBuffer,
+) -> [Option<u64>; 3] {
     let params = json!({"roi":[1020,15,165,180],"only_rec":false,"threshold":0.9});
-    context.run_recognition_direct("OCR", &params.to_string(), image).ok().flatten()
-        .map(|result| counter_values(&result.detail)).unwrap_or([None;3])
+    context
+        .run_recognition_direct("OCR", &params.to_string(), image)
+        .ok()
+        .flatten()
+        .map(|result| counter_values(&result.detail))
+        .unwrap_or([None; 3])
 }
 
 fn read_capacity(
@@ -159,8 +214,11 @@ fn read_capacity(
     // Crop the opaque tooltip to its first row, including the label and value.
     let row_top = [55, 105, 155][index];
     let params = json!({"roi":[832,row_top,400,42],"only_rec":false,"threshold":0.9});
-    context.run_recognition_direct("OCR", &params.to_string(), image)
-        .ok().flatten().and_then(|result| capacity_value(&result.detail))
+    context
+        .run_recognition_direct("OCR", &params.to_string(), image)
+        .ok()
+        .flatten()
+        .and_then(|result| capacity_value(&result.detail))
 }
 
 pub(crate) fn register(resource: &Resource) -> crate::Result<CapacityCache> {
@@ -169,7 +227,12 @@ pub(crate) fn register(resource: &Resource) -> crate::Result<CapacityCache> {
     resource.register_custom_recognition(
         "ResourceCapacityMissing",
         Box::new(FnRecognition::new(move |_, args| {
-            missing.0.lock().unwrap().iter().any(Option::is_none)
+            missing
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(Option::is_none)
                 .then(|| (*args.roi, "{}".to_owned()))
         })),
     )?;
@@ -179,7 +242,9 @@ pub(crate) fn register(resource: &Resource) -> crate::Result<CapacityCache> {
         Box::new(FnRecognition::new(move |context, args| {
             let param: Value = serde_json::from_str(args.param).ok()?;
             let index = param["resource"].as_u64()? as usize;
-            if index >= 3 { return None; }
+            if index >= 3 {
+                return None;
+            }
             let width = args.image.width();
             if args.image.height() != 720 || width != 1280 {
                 observed.observe(index, None, None, true);
@@ -208,7 +273,9 @@ pub(crate) fn register(resource: &Resource) -> crate::Result<CapacityCache> {
         "ResourceBelowCapacity",
         Box::new(FnRecognition::new(move |context, args| {
             if args.image.width() != 1280 || args.image.height() != 720 {
-                for index in 0..3 { cached.observe(index, None, None, false); }
+                for index in 0..3 {
+                    cached.observe(index, None, None, false);
+                }
                 return None;
             }
             let limits = *cached.0.lock().unwrap();
@@ -228,8 +295,14 @@ pub(crate) fn register(resource: &Resource) -> crate::Result<CapacityCache> {
             }
             // Cached data never confirms full storage. Open fresh tooltips instead.
             not_full.map(|(index, current, max)| {
-                eprintln!("仓库快速检查 {}: {current}/{max}，未满", ["金币", "圣水", "黑油"][index]);
-                (*args.roi, json!({"resource":index,"current":current,"cached_capacity":max}).to_string())
+                eprintln!(
+                    "仓库快速检查 {}: {current}/{max}，未满",
+                    ["金币", "圣水", "黑油"][index]
+                );
+                (
+                    *args.roi,
+                    json!({"resource":index,"current":current,"cached_capacity":max}).to_string(),
+                )
             })
         })),
     )?;
@@ -247,6 +320,30 @@ pub fn pipeline_override(enabled: bool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_fresh_complete_counters_can_adapt_loot() {
+        let cache = CapacityCache::default();
+        assert_eq!(cache.remaining_room(), None);
+        cache.observe(0, Some(31_000_000), Some(31_000_000), true);
+        cache.observe(1, Some(31_000_000), Some(31_000_000), true);
+        cache.observe(2, Some(499_962), Some(500_000), true);
+        assert_eq!(cache.remaining_room(), Some([0, 0, 38]));
+        cache.observe(2, None, None, false);
+        assert_eq!(cache.remaining_room(), None);
+        cache.observe(2, Some(499_962), None, true);
+        assert_eq!(cache.remaining_room(), None);
+        cache.observe(2, Some(499_962), Some(500_000), true);
+        cache.observe(2, Some(490_000), None, false);
+        assert_eq!(cache.remaining_room(), Some([0, 0, 10_000]));
+        cache.1.lock().unwrap()[2].as_mut().unwrap().read_at = Some(read_time() - 121.);
+        assert_eq!(cache.remaining_room(), None);
+        cache.observe(2, Some(500_000), None, false);
+        assert_eq!(cache.remaining_room(), None);
+        cache.observe(2, Some(501_000), None, false);
+        cache.observe(1, Some(1_000_000), None, false);
+        assert_eq!(cache.remaining_room(), None);
+    }
+
     #[test]
     fn failed_reads_preserve_history_and_recovery_clears_only_the_recovered_field() {
         let cache = CapacityCache::default();
@@ -286,9 +383,10 @@ mod tests {
         missing["filtered"][0]["text"] = json!("每小时产量：");
         assert_eq!(capacity_value(&missing), None);
         let mut ambiguous = detail.clone();
-        ambiguous["filtered"].as_array_mut().unwrap().push(
-            json!({"box":[1140,176,65,22],"score":0.99,"text":"400000"}),
-        );
+        ambiguous["filtered"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"box":[1140,176,65,22],"score":0.99,"text":"400000"}));
         assert_eq!(capacity_value(&ambiguous), None);
         let mut low = detail;
         low["filtered"][1]["score"] = json!(0.5);
@@ -301,14 +399,31 @@ mod tests {
         let runner = crate::Runner::connect(&assets, crate::DeviceTarget::Headless, None).unwrap();
         let elixir = include_bytes!("../../tests/fixtures/storage/opaque-tooltip-elixir.png");
         let cases = [
-            ("StorageCollectReadGold", include_bytes!("../../tests/fixtures/storage/opaque-tooltip-gold.png").as_slice(), 15_801_274, 31_000_000),
+            (
+                "StorageCollectReadGold",
+                include_bytes!("../../tests/fixtures/storage/opaque-tooltip-gold.png").as_slice(),
+                15_801_274,
+                31_000_000,
+            ),
             ("StorageCollectReadElixir", elixir.as_slice(), 11_257_415, 31_000_000),
-            ("StorageCollectReadDark", include_bytes!("../../tests/fixtures/storage/opaque-tooltip-dark.png").as_slice(), 243_786, 500_000),
+            (
+                "StorageCollectReadDark",
+                include_bytes!("../../tests/fixtures/storage/opaque-tooltip-dark.png").as_slice(),
+                243_786,
+                500_000,
+            ),
         ];
         for (index, (node, frame, current, capacity)) in cases.into_iter().enumerate() {
             let trial = crate::trial::trial_node(
-                runner.resource(), runner.tasker(), runner.bus(), node, frame, None, None,
-            ).unwrap();
+                runner.resource(),
+                runner.tasker(),
+                runner.bus(),
+                node,
+                frame,
+                None,
+                None,
+            )
+            .unwrap();
             assert!(trial.hit, "{}", trial.summary());
             let reading = runner.storage_readings()[index].unwrap();
             assert_eq!(reading.current, Some(current), "{node}");
@@ -317,9 +432,15 @@ mod tests {
         }
         // A gold read must not report a fresh capacity from the elixir tooltip.
         crate::trial::trial_node(
-            runner.resource(), runner.tasker(), runner.bus(), "StorageCollectReadGold",
-            elixir, None, None,
-        ).unwrap();
+            runner.resource(),
+            runner.tasker(),
+            runner.bus(),
+            "StorageCollectReadGold",
+            elixir,
+            None,
+            None,
+        )
+        .unwrap();
         assert!(runner.storage_readings()[0].unwrap().capacity_failed);
     }
 
@@ -330,7 +451,10 @@ mod tests {
             {"box":[1050,77,120,20],"score":0.99,"text":"29827273"},
             {"box":[1050,126,120,20],"score":0.99,"text":"386614"}
         ]});
-        assert_eq!(counter_values(&detail), [Some(31_000_000),Some(29_827_273),Some(386_614)]);
+        assert_eq!(
+            counter_values(&detail),
+            [Some(31_000_000), Some(29_827_273), Some(386_614)]
+        );
         let split = json!({"filtered":[
             {"box":[1097,75,84,23],"score":0.998,"text":"227316"},
             {"box":[1075,79,19,12],"score":0.997,"text":"14"}
@@ -338,12 +462,12 @@ mod tests {
         assert_eq!(counter_values(&split)[1], Some(14_227_316));
         let mut covered = detail.clone();
         covered["filtered"][0] = json!({"box":[1080,28,55,20],"score":0.99,"text":"2914"});
-        assert_eq!(counter_values(&covered), [None,Some(29_827_273),Some(386_614)]);
+        assert_eq!(counter_values(&covered), [None, Some(29_827_273), Some(386_614)]);
         let mut missing = detail;
         missing["filtered"][1]["score"] = json!(0.5);
-        assert_eq!(counter_values(&missing), [Some(31_000_000),None,Some(386_614)]);
+        assert_eq!(counter_values(&missing), [Some(31_000_000), None, Some(386_614)]);
         missing["filtered"][2]["text"] = json!("最大储量:500000");
-        assert_eq!(counter_values(&missing), [Some(31_000_000),None,None]);
+        assert_eq!(counter_values(&missing), [Some(31_000_000), None, None]);
     }
 
     #[test]
@@ -362,21 +486,38 @@ mod tests {
     #[test]
     fn missing_capacities_are_collected_before_the_quick_exit() {
         let pipeline: Value = serde_json::from_str(include_str!("../../assets/pipeline/storage.json")).unwrap();
-        assert_eq!(pipeline["StorageQuickGate"]["next"], json!([
-            "StorageCapacityMissing", "StorageNotFull", "StorageOpenGold"
-        ]));
+        assert_eq!(
+            pipeline["StorageQuickGate"]["next"],
+            json!(["StorageCapacityMissing", "StorageNotFull", "StorageOpenGold"])
+        );
         assert_eq!(pipeline["StorageCapacityMissing"]["next"], "StorageCollectOpenGold");
         for (index, name) in ["Gold", "Elixir", "Dark"].iter().enumerate() {
-            assert_eq!(pipeline[format!("StorageCollectOpen{name}")]["next"], format!("StorageCollectRead{name}"));
+            assert_eq!(
+                pipeline[format!("StorageCollectOpen{name}")]["next"],
+                format!("StorageCollectRead{name}")
+            );
             let read = &pipeline[format!("StorageCollectRead{name}")];
-            assert_eq!(read["custom_recognition_param"], json!({"resource":index,"state":"read"}));
-            assert_eq!(read["next"], ["StorageCollectOpenElixir", "StorageCollectOpenDark", "StorageAfterCollectGate"][index]);
+            assert_eq!(
+                read["custom_recognition_param"],
+                json!({"resource":index,"state":"read"})
+            );
+            assert_eq!(
+                read["next"],
+                [
+                    "StorageCollectOpenElixir",
+                    "StorageCollectOpenDark",
+                    "StorageAfterCollectGate"
+                ][index]
+            );
             assert_eq!(read["on_error"], "StorageReadFailed");
             assert_eq!(read["target"], pipeline[format!("StorageCollectOpen{name}")]["target"]);
         }
         // Collection cannot declare full or loop forever on an unread tooltip.
         // Re-enter the existing fresh full-confirmation path after collecting.
-        assert_eq!(pipeline["StorageAfterCollectGate"]["next"], json!(["StorageNotFull", "StorageOpenGold"]));
+        assert_eq!(
+            pipeline["StorageAfterCollectGate"]["next"],
+            json!(["StorageNotFull", "StorageOpenGold"])
+        );
     }
     #[test]
     fn grouped_counts_and_overflow_rewards_are_supported() {
@@ -408,12 +549,18 @@ mod tests {
     fn unknown_capacity_continues_without_tapping_the_village() {
         let pipeline: Value = serde_json::from_str(include_str!("../../assets/pipeline/storage.json")).unwrap();
         for resource in ["Elixir", "Dark"] {
-            assert_eq!(pipeline[format!("StorageUnknown{resource}")]["next"], "StorageReadFailed");
+            assert_eq!(
+                pipeline[format!("StorageUnknown{resource}")]["next"],
+                "StorageReadFailed"
+            );
         }
         assert_eq!(pipeline["StorageUnknownGold"]["next"], "StorageRetryGold");
         assert_eq!(pipeline["StorageRetryGold"]["next"], "StorageReopenGoldRetry");
         assert_eq!(pipeline["StorageReopenGoldRetry"]["next"], "StorageRetryGateGold");
-        assert_eq!(pipeline["StorageRetryGateGold"]["next"], json!(["StorageFullGold", "StorageRetryUnknownGold", "StorageCloseGold"]));
+        assert_eq!(
+            pipeline["StorageRetryGateGold"]["next"],
+            json!(["StorageFullGold", "StorageRetryUnknownGold", "StorageCloseGold"])
+        );
         assert_eq!(pipeline["StorageRetryUnknownGold"]["next"], "StorageReadFailed");
         assert!(pipeline["StorageReadFailed"].get("action").is_none());
         assert_eq!(pipeline["StorageReadFailed"]["next"], "StorageContinue");
@@ -424,9 +571,6 @@ mod tests {
         assert_eq!(capacity("每小时产量:500 000"), None);
         assert_eq!(capacity("最大储量:0"), None);
         assert_eq!(number("31O00000"), None);
-        assert_eq!(
-            ocr_number(&json!({"text":"500000","score":0.89})),
-            None
-        );
+        assert_eq!(ocr_number(&json!({"text":"500000","score":0.89})), None);
     }
 }

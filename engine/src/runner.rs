@@ -45,17 +45,72 @@ struct AdbConnection {
     agent: PathBuf,
 }
 
+/// Owned transport details let the desktop probe the selected device without
+/// locking the tasker or creating a second controller.
+#[derive(Clone, Debug)]
+pub struct DeviceProbe {
+    adb_path: PathBuf,
+    address: String,
+}
+
+impl DeviceProbe {
+    pub fn online(&self, timeout: Duration) -> bool {
+        adb_online(&self.adb_path, &self.address, timeout)
+    }
+
+    /// One bounded attempt, only for this connection's literal IP and port.
+    /// Some adb versions exit successfully even if connect prints an error.
+    pub fn reconnect(&self, timeout: Duration) -> bool {
+        let Ok(endpoint) = self.address.parse::<std::net::SocketAddr>() else {
+            return false;
+        };
+        if endpoint.port() == 0 {
+            return false;
+        }
+        let deadline = Instant::now() + timeout;
+        adb_output(&self.adb_path, &["connect", &self.address], deadline).is_some()
+            && self.online(deadline.saturating_duration_since(Instant::now()))
+    }
+}
+
+fn select_device(mut devices: Vec<AdbDevice>, preferred: Option<&str>, allow_name: bool) -> Result<AdbDevice> {
+    if devices.is_empty() {
+        return Err(crate::no_device_hint().into());
+    }
+    let Some(needle) = preferred else {
+        if devices.len() != 1 {
+            return Err("检测到多个设备，请指定设备地址".into());
+        }
+        return Ok(devices.remove(0));
+    };
+    if needle.trim().is_empty() {
+        return Err("设备地址不能为空".into());
+    }
+    if let Some(index) = devices.iter().position(|d| d.address == needle) {
+        return Ok(devices.swap_remove(index));
+    }
+    if allow_name {
+        let mut by_name = devices.into_iter().filter(|d| d.name == needle);
+        if let Some(device) = by_name.next() {
+            if by_name.next().is_some() {
+                return Err(format!("多个设备同名 {needle}，请指定设备地址").into());
+            }
+            return Ok(device);
+        }
+    }
+    Err(format!("未找到设备 {needle}").into())
+}
+
 impl AdbConnection {
     fn connect(&self) -> Result<Controller> {
         let device = &self.device;
         let config = serde_json::to_string(&device.config)?;
-        let controller =
-            AdbControllerBuilder::new(device.adb_path.to_str().ok_or("adb 路径无效")?, &device.address)
-                // LongPress silently degrades to Click with AdbShell.
-                .input_methods(maa_framework::sys::MaaAdbInputMethod_Maatouch as _)
-                .config(&config)
-                .agent_path(self.agent.to_str().ok_or("MaaTouch 路径无效")?)
-                .build()?;
+        let controller = AdbControllerBuilder::new(device.adb_path.to_str().ok_or("adb 路径无效")?, &device.address)
+            // LongPress silently degrades to Click with AdbShell.
+            .input_methods(maa_framework::sys::MaaAdbInputMethod_Maatouch as _)
+            .config(&config)
+            .agent_path(self.agent.to_str().ok_or("MaaTouch 路径无效")?)
+            .build()?;
         check(controller.wait(controller.post_connection()?), "连接设备")?;
         if !controller.connected() {
             return Err(format!("{} 未能建立连接", device.address).into());
@@ -83,7 +138,10 @@ impl ScreenSize {
         if override_size.is_none() && output.lines().any(|line| line.starts_with("Override size:")) {
             return Err("无法读取设备覆盖分辨率".into());
         }
-        Ok(Self { physical, override_size })
+        Ok(Self {
+            physical,
+            override_size,
+        })
     }
 
     pub fn current(&self) -> &str {
@@ -100,28 +158,31 @@ fn check(status: MaaStatus, what: &str) -> Result<()> {
 }
 
 fn adb_online(path: &Path, address: &str, timeout: Duration) -> bool {
+    adb_output(path, &["-s", address, "get-state"], Instant::now() + timeout)
+        .is_some_and(|stdout| String::from_utf8_lossy(&stdout).trim() == "device")
+}
+
+fn adb_output(path: &Path, args: &[&str], deadline: Instant) -> Option<Vec<u8>> {
     use std::process::{Command, Stdio};
-    let Ok(mut child) = Command::new(path)
-        .args(["-s", address, "get-state"])
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let mut child = Command::new(path)
+        .args(args)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-    else {
-        return false;
-    };
-    let deadline = Instant::now() + timeout;
+        .ok()?;
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return child.wait_with_output().is_ok_and(|output| {
-                    output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "device"
-                });
-            }
+            Ok(Some(status)) if status.success() => return Some(child.wait_with_output().ok()?.stdout),
+            Ok(Some(_)) => return None,
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return false;
+                return None;
             }
         }
     }
@@ -172,45 +233,36 @@ impl Drop for Runner {
 }
 
 impl Runner {
+    /// Desktop preferences are addresses. A stale address must never match a
+    /// different phone's name, even if only one phone is currently online.
+    pub fn connect_address(assets: &Path, preferred: Option<&str>) -> Result<Self> {
+        Self::connect_target(assets, DeviceTarget::Adb, preferred, false)
+    }
+
     pub fn connect(assets: &Path, target: DeviceTarget, preferred: Option<&str>) -> Result<Self> {
-        if matches!(target, DeviceTarget::Headless) {
-            let resource = Resource::new()?;
-            let storage_capacity = crate::storage::register(&resource)?;
-            let loot_reading = crate::loot::register(&resource)?;
-            crate::army::register(&resource)?;
-            check(
-                resource.post_bundle(assets.to_str().ok_or("资源路径无效")?)?.wait(),
-                "加载资源",
-            )?;
-            if !resource.loaded() {
-                return Err("资源未就绪".into());
-            }
-            return Ok(Self::assemble(None, resource, "无设备（仅试跑）".into(), storage_capacity, loot_reading));
-        }
+        Self::connect_target(assets, target, preferred, true)
+    }
+
+    fn connect_target(assets: &Path, target: DeviceTarget, preferred: Option<&str>, allow_name: bool) -> Result<Self> {
         let (adb, label) = match target {
-            DeviceTarget::Headless => return Err("无设备模式不需要建立连接".into()),
+            DeviceTarget::Headless => (None, "无设备（仅试跑）".into()),
             DeviceTarget::Adb => {
-                let mut devices: Vec<_> = crate::discover_adb_devices()?;
-                if devices.is_empty() {
-                    return Err(crate::no_device_hint().into());
-                }
-                let device = match preferred {
-                    Some(needle) => devices
-                        .into_iter()
-                        .find(|d| d.address.contains(needle) || d.name.contains(needle))
-                        .ok_or_else(|| format!("未找到设备 {needle}"))?,
-                    None => devices.remove(0),
-                };
+                let device = select_device(crate::discover_adb_devices()?, preferred, allow_name)?;
                 let name = crate::device_model(&device).unwrap_or_else(|| device.name.clone());
                 let label = format!("{name} · {}", device.address);
-                (AdbConnection { device, agent: agent_dir(assets)? }, label)
+                (
+                    Some(AdbConnection {
+                        device,
+                        agent: agent_dir(assets)?,
+                    }),
+                    label,
+                )
             }
         };
-
-        let controller = Some(adb.connect()?);
+        let controller = adb.as_ref().map(AdbConnection::connect).transpose()?;
         let resource = Resource::new()?;
         let storage_capacity = crate::storage::register(&resource)?;
-        let loot_reading = crate::loot::register(&resource)?;
+        let loot_reading = crate::loot::register(&resource, storage_capacity.clone())?;
         crate::army::register(&resource)?;
         check(
             resource.post_bundle(assets.to_str().ok_or("资源路径无效")?)?.wait(),
@@ -220,11 +272,17 @@ impl Runner {
             return Err("资源未就绪".into());
         }
         let mut runner = Self::assemble(controller, resource, label, storage_capacity, loot_reading);
-        runner.adb = Some(adb);
+        runner.adb = adb;
         Ok(runner)
     }
 
-    fn assemble(controller: Option<Controller>, resource: Resource, label: String, storage_capacity: crate::storage::CapacityCache, loot_reading: crate::loot::LootReading) -> Self {
+    fn assemble(
+        controller: Option<Controller>,
+        resource: Resource,
+        label: String,
+        storage_capacity: crate::storage::CapacityCache,
+        loot_reading: crate::loot::LootReading,
+    ) -> Self {
         let army_read = crate::army::register_reader(&resource).expect("注册军队读取识别");
         let tasker = Tasker::new().expect("创建 Tasker 失败");
         let _ = tasker.bind_resource(&resource);
@@ -371,7 +429,13 @@ impl Runner {
         stop_when_full: bool,
         loot: &crate::loot::LootFilter,
     ) -> Result<()> {
-        self.start_farming_with_tactics(entry, strategy, stop_when_full, loot, &crate::tactics::Tactics::default())
+        self.start_farming_with_tactics(
+            entry,
+            strategy,
+            stop_when_full,
+            loot,
+            &crate::tactics::Tactics::default(),
+        )
     }
 
     pub fn start_farming_with_tactics(
@@ -412,13 +476,17 @@ impl Runner {
             }
         }
         // Never wait on the returned job: the battle loop is a resident task.
-        let posted = self.tasker.post_task(entry, &pipeline.to_string()).map_err(|err| err.into()).and_then(|job| {
-            if job.id <= 0 {
-                Err(format!("无法启动流水线入口 {entry}").into())
-            } else {
-                Ok(())
-            }
-        });
+        let posted = self
+            .tasker
+            .post_task(entry, &pipeline.to_string())
+            .map_err(|err| err.into())
+            .and_then(|job| {
+                if job.id <= 0 {
+                    Err(format!("无法启动流水线入口 {entry}").into())
+                } else {
+                    Ok(())
+                }
+            });
         if let Err(err) = posted {
             return Err(self.farming_start_error(err));
         }
@@ -491,13 +559,20 @@ impl Runner {
     /// Query the current ADB transport rather than the controller's cached
     /// connection flag. This does not send input or a shell command to the phone.
     pub fn device_online(&self) -> bool {
-        self.adb.as_ref().is_some_and(|adb| {
-            adb_online(&adb.device.adb_path, &adb.device.address, Duration::from_secs(2))
-        })
+        self.adb
+            .as_ref()
+            .is_some_and(|adb| adb_online(&adb.device.adb_path, &adb.device.address, Duration::from_secs(2)))
     }
 
     pub fn device_address(&self) -> Option<&str> {
         self.adb.as_ref().map(|adb| adb.device.address.as_str())
+    }
+
+    pub fn device_probe(&self) -> Option<DeviceProbe> {
+        self.adb.as_ref().map(|adb| DeviceProbe {
+            adb_path: adb.device.adb_path.clone(),
+            address: adb.device.address.clone(),
+        })
     }
 
     pub fn screen_size(&self) -> Result<ScreenSize> {
@@ -519,7 +594,11 @@ impl Runner {
         if reset && size.override_size.is_none() || !reset && size.current() == crate::DEVICE_MATCH_SIZE {
             return Ok(());
         }
-        let command = if reset { "wm size reset".to_owned() } else { format!("wm size {}", crate::DEVICE_MATCH_SIZE) };
+        let command = if reset {
+            "wm size reset".to_owned()
+        } else {
+            format!("wm size {}", crate::DEVICE_MATCH_SIZE)
+        };
         self.screen_geometry_stale = true;
         self.shell(&command)?;
         let size = self.screen_size()?;
@@ -633,11 +712,102 @@ impl Runner {
 
 #[cfg(test)]
 mod tests {
-    use super::{agent_dir, adb_online, Controller, DeviceTarget, MaaStatus, Runner, ScreenSize};
+    use super::{
+        adb_online, agent_dir, select_device, AdbDevice, Controller, DeviceTarget, MaaStatus, Runner, ScreenSize,
+    };
     use maa_framework::custom_controller::CustomControllerCallback;
-    use std::{path::Path, time::{Duration, Instant}};
+    use std::{
+        path::Path,
+        time::{Duration, Instant},
+    };
 
     struct TestPreview;
+
+    fn device(address: &str, name: &str) -> AdbDevice {
+        AdbDevice {
+            name: name.into(),
+            adb_path: "mock-adb".into(),
+            address: address.into(),
+            screencap_methods: 0,
+            input_methods: 0,
+            config: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn desktop_never_substitutes_another_address() {
+        let other = device("192.0.2.100:5555", "192.0.2.10:5555");
+        let expected = device("192.0.2.10:5555", "phone");
+        for invalid in ["192.0.2.10", "192.0.2.10:5555", "", " "] {
+            assert!(select_device(vec![other.clone()], Some(invalid), false).is_err());
+        }
+        assert!(select_device(vec![other.clone(), expected.clone()], None, false).is_err());
+        assert_eq!(
+            select_device(vec![expected.clone()], None, false).unwrap().address,
+            expected.address
+        );
+        assert_eq!(
+            select_device(vec![other, expected.clone()], Some(&expected.address), false)
+                .unwrap()
+                .address,
+            expected.address
+        );
+    }
+
+    #[test]
+    fn cli_accepts_unique_exact_names_but_prefers_serials() {
+        let devices = vec![device("abc2", "abc"), device("abc", "phone")];
+        assert_eq!(
+            select_device(devices.clone(), Some("abc"), true).unwrap().address,
+            "abc"
+        );
+        assert_eq!(
+            select_device(devices.clone(), Some("phone"), true).unwrap().address,
+            "abc"
+        );
+        assert!(select_device(devices.clone(), Some("phon"), true).is_err());
+        assert!(select_device(devices, None, true).is_err());
+        assert!(select_device(vec![device("a", "phone"), device("b", "phone")], Some("phone"), true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reconnect_only_retries_original_network_endpoint_and_checks_state() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("maacoc-adb-reconnect-{}", std::process::id()));
+        let trace = path.with_extension("trace");
+        let timeout = Duration::from_secs(1);
+        let mut probe = super::DeviceProbe {
+            adb_path: path.clone(),
+            address: "192.0.2.1:5555".into(),
+        };
+        for (state, expected) in [("offline", false), ("device", true)] {
+            std::fs::write(
+                &path,
+                format!(
+                    r#"#!/bin/sh
+echo "$*" >> "$0.trace"
+if [ "$1" = "-s" ]; then echo "{state}"; fi
+"#
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(probe.reconnect(timeout), expected);
+            assert_eq!(
+                std::fs::read_to_string(&trace).unwrap(),
+                "connect 192.0.2.1:5555\n-s 192.0.2.1:5555 get-state\n"
+            );
+            std::fs::remove_file(&trace).unwrap();
+        }
+        assert!(!probe.reconnect(Duration::ZERO));
+        for invalid in ["serial", "192.0.2.1", "192.0.2.1:0", "other:5555"] {
+            probe.address = invalid.into();
+            assert!(!probe.reconnect(timeout));
+        }
+        assert!(!trace.exists());
+        std::fs::remove_file(path).unwrap();
+    }
 
     impl CustomControllerCallback for TestPreview {
         fn connect(&self) -> bool {
@@ -679,8 +849,14 @@ mod tests {
         runner.tasker.post_task_json("HistorySentinel", &pipeline)?;
         assert!(runner.await_idle(Duration::from_secs(10)));
         assert!(runner.tasker.get_latest_node("HistorySentinel")?.is_none());
-        assert!(runner.poll().iter().any(|e| e.kind == "action" && e.node == "PreviewTestClick" && e.hit));
-        assert_eq!(crate::frames::png_size(&runner.cached_screencap_png()?), crate::MATCH_SIZE);
+        assert!(runner
+            .poll()
+            .iter()
+            .any(|e| e.kind == "action" && e.node == "PreviewTestClick" && e.hit));
+        assert_eq!(
+            crate::frames::png_size(&runner.cached_screencap_png()?),
+            crate::MATCH_SIZE
+        );
         Ok(())
     }
 
@@ -699,7 +875,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn adb_probe_rejects_missing_and_stalled_transport() {
-        assert!(!adb_online(Path::new("/nonexistent/adb"), "test", Duration::from_millis(50)));
+        assert!(!adb_online(
+            Path::new("/nonexistent/adb"),
+            "test",
+            Duration::from_millis(50)
+        ));
         // /bin/sleep rejects ADB arguments; it must never be treated as connected.
         assert!(!adb_online(Path::new("/bin/sleep"), "test", Duration::from_millis(50)));
         let start = Instant::now();
@@ -719,7 +899,12 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let path = std::env::temp_dir().join(format!("maacoc-adb-probe-{}", std::process::id()));
         // Simulate adb's actual responses without contacting a phone.
-        for (response, exit, expected) in [("device", 0, true), ("offline", 0, false), ("unauthorized", 0, false), ("device", 1, false)] {
+        for (response, exit, expected) in [
+            ("device", 0, true),
+            ("offline", 0, false),
+            ("unauthorized", 0, false),
+            ("device", 1, false),
+        ] {
             std::fs::write(&path, format!("#!/bin/sh\nprintf '%s\\n' '{response}'\nexit {exit}\n")).unwrap();
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert_eq!(adb_online(&path, "test", Duration::from_secs(1)), expected);

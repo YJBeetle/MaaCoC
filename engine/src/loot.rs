@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 #[serde(rename_all = "camelCase", default)]
 pub struct LootFilter {
     pub enabled: bool,
+    pub adapt_to_storage: bool,
     pub min_gold: u64,
     pub min_elixir: u64,
     pub min_dark: u64,
@@ -19,6 +20,7 @@ impl Default for LootFilter {
     fn default() -> Self {
         Self {
             enabled: false,
+            adapt_to_storage: false,
             min_gold: 0,
             min_elixir: 0,
             min_dark: 0,
@@ -40,9 +42,19 @@ impl LootFilter {
         }
         Ok(())
     }
-    fn accepts(&self, loot: [u64; 3]) -> bool {
+    fn accepts(&self, loot: [u64; 3], room: Option<[u64; 3]>) -> bool {
+        let mut thresholds = [self.min_gold, self.min_elixir, self.min_dark, self.min_gold_elixir];
+        // An already full resource contributes neither a condition nor a
+        // windfall to the combined threshold. Preserve raw loot for the UI.
+        let mut loot = loot;
+        if let Some(room) = room.filter(|_| self.adapt_to_storage) {
+            for i in 0..3 {
+                thresholds[i] = thresholds[i].min(room[i]);
+                loot[i] = loot[i].min(room[i]);
+            }
+            thresholds[3] = thresholds[3].min(room[0].saturating_add(room[1]));
+        }
         let values = [loot[0], loot[1], loot[2], loot[0].saturating_add(loot[1])];
-        let thresholds = [self.min_gold, self.min_elixir, self.min_dark, self.min_gold_elixir];
         let enabled: Vec<_> = values
             .iter()
             .zip(thresholds)
@@ -75,8 +87,12 @@ fn panel_loot(detail: &Value) -> Option<[u64; 3]> {
         if item["score"].as_f64()? < 0.6 {
             continue;
         }
-        let Some(rect) = item["box"].as_array().filter(|r| r.len() == 4) else { continue };
-        let (Some(x), Some(y), Some(h)) = (rect[0].as_i64(), rect[1].as_i64(), rect[3].as_i64()) else { continue };
+        let Some(rect) = item["box"].as_array().filter(|r| r.len() == 4) else {
+            continue;
+        };
+        let (Some(x), Some(y), Some(h)) = (rect[0].as_i64(), rect[1].as_i64(), rect[3].as_i64()) else {
+            continue;
+        };
         let Some(text) = item["text"].as_str() else { continue };
         boxes.push((y + h / 2, x, text.to_owned()));
     }
@@ -104,7 +120,13 @@ fn panel_loot(detail: &Value) -> Option<[u64; 3]> {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum LootDecision { Attack, Retry, Skip, Unreadable, SkipLimit }
+pub enum LootDecision {
+    Attack,
+    Retry,
+    Skip,
+    Unreadable,
+    SkipLimit,
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,6 +135,12 @@ pub struct OpponentLoot {
     pub decision: LootDecision,
     pub skips: u32,
     pub max_skips: u32,
+    // Per-task counters travel with the latest reading so polling it twice
+    // cannot double count, and several reads within one poll are all included.
+    #[serde(skip)]
+    pub attempts: usize,
+    #[serde(skip)]
+    pub reads: usize,
 }
 
 pub type LootReading = Arc<Mutex<Option<OpponentLoot>>>;
@@ -122,13 +150,26 @@ struct Search {
     task_id: i64,
     skips: u32,
     misses: u32,
+    attempts: usize,
+    reads: usize,
 }
 
 impl Search {
-    fn decide(&mut self, task_id: i64, filter: &LootFilter, loot: Option<[u64; 3]>) -> LootDecision {
+    fn decide(
+        &mut self,
+        task_id: i64,
+        filter: &LootFilter,
+        loot: Option<[u64; 3]>,
+        room: Option<[u64; 3]>,
+    ) -> LootDecision {
         if self.task_id != task_id {
-            *self = Self { task_id, ..Self::default() };
+            *self = Self {
+                task_id,
+                ..Self::default()
+            };
         }
+        self.attempts += 1;
+        self.reads += usize::from(loot.is_some());
         if loot.is_none() {
             self.misses += 1;
             if self.misses < 3 {
@@ -136,7 +177,7 @@ impl Search {
             }
         }
         self.misses = 0;
-        if loot.is_some_and(|values| filter.accepts(values)) {
+        if loot.is_some_and(|values| filter.accepts(values, room)) {
             self.skips = 0;
             return LootDecision::Attack;
         }
@@ -144,11 +185,15 @@ impl Search {
             return LootDecision::SkipLimit;
         }
         self.skips += 1;
-        if loot.is_some() { LootDecision::Skip } else { LootDecision::Unreadable }
+        if loot.is_some() {
+            LootDecision::Skip
+        } else {
+            LootDecision::Unreadable
+        }
     }
 }
 
-pub fn register(resource: &Resource) -> crate::Result<LootReading> {
+pub(crate) fn register(resource: &Resource, storage: crate::storage::CapacityCache) -> crate::Result<LootReading> {
     let reading = LootReading::default();
     let latest = reading.clone();
     let search = Mutex::new(Search::default());
@@ -188,8 +233,13 @@ pub fn register(resource: &Resource) -> crate::Result<LootReading> {
                 .ok()
                 .flatten();
             let loot = panel.as_ref().and_then(|result| panel_loot(&result.detail));
+            let room = if filter.adapt_to_storage {
+                storage.remaining_room()
+            } else {
+                None
+            };
             let mut state = search.lock().ok()?;
-            let decision = state.decide(args.task_id, &filter, loot);
+            let decision = state.decide(args.task_id, &filter, loot, room);
             let next = match decision {
                 LootDecision::Attack => accept,
                 LootDecision::Retry => "LootRetry",
@@ -201,9 +251,17 @@ pub fn register(resource: &Resource) -> crate::Result<LootReading> {
                 return None;
             }
             *latest.lock().ok()? = Some(OpponentLoot {
-                amounts: loot, decision, skips: state.skips, max_skips: filter.max_skips,
+                amounts: loot,
+                decision,
+                skips: state.skips,
+                max_skips: filter.max_skips,
+                attempts: state.attempts,
+                reads: state.reads,
             });
-            Some((*args.roi, json!({"loot":loot,"skips":state.skips,"next":next}).to_string()))
+            Some((
+                *args.roi,
+                json!({"loot":loot,"skips":state.skips,"next":next}).to_string(),
+            ))
         })),
     )?;
     Ok(reading)
@@ -213,21 +271,81 @@ pub fn register(resource: &Resource) -> crate::Result<LootReading> {
 mod tests {
     use super::*;
     #[test]
+    fn counts_every_panel_attempt_including_terminal_skip_limit() {
+        let mut search = Search::default();
+        let filter = LootFilter {
+            max_skips: 1,
+            ..Default::default()
+        };
+        search.decide(1, &filter, Some([1; 3]), None);
+        for _ in 0..2 {
+            assert!(matches!(search.decide(1, &filter, None, None), LootDecision::Retry));
+        }
+        assert!(matches!(search.decide(1, &filter, None, None), LootDecision::SkipLimit));
+        assert_eq!((search.attempts, search.reads), (4, 1));
+        search.decide(2, &filter, Some([1; 3]), None);
+        assert!(matches!(
+            search.decide(2, &filter, Some([1; 3]), None),
+            LootDecision::SkipLimit
+        ));
+        assert_eq!((search.attempts, search.reads), (2, 2));
+    }
+
+    #[test]
+    fn adapting_is_opt_in_and_never_uses_unknown_storage() {
+        let mut filter: LootFilter = serde_json::from_value(json!({
+            "enabled": true, "matchAny": false, "minGold": 500000,
+            "minElixir": 500000, "minDark": 5000, "minGoldElixir": 1000000
+        }))
+        .unwrap();
+        let room = Some([0, 125_000, 38]);
+        assert!(!filter.adapt_to_storage);
+        assert!(!filter.accepts([0, 125_000, 38], room));
+        filter.adapt_to_storage = true;
+        assert!(!filter.accepts([0, 125_000, 38], None));
+        assert!(!filter.accepts([0, 125_000, 37], room));
+        assert!(filter.accepts([0, 125_000, 38], room));
+        assert!(!filter.accepts([0, 125_000, 38], Some([999_999; 3])));
+        assert!(filter.accepts([0, 0, 38], Some([0, 0, 38])));
+    }
+
+    #[test]
+    fn full_gold_cannot_satisfy_any_or_combined_conditions() {
+        let filter = LootFilter {
+            adapt_to_storage: true,
+            min_gold: 500_000,
+            min_dark: 5_000,
+            ..Default::default()
+        };
+        let room = Some([0, 1_500_000, 10_000]);
+        assert!(!filter.accepts([2_000_000, 999_999, 4_999], room));
+        assert!(filter.accepts([0, 1_000_000, 4_999], room));
+        assert!(filter.accepts([0, 1, 5_000], room));
+        // A partial warehouse contributes only its remaining room to the sum.
+        assert!(!filter.accepts([900_000, 100_000, 0], Some([0, 900_000, 20_000])));
+        let combined = LootFilter { min_gold: 0, ..filter };
+        assert!(!combined.accepts([900_000, 100_000, 0], Some([1, 900_000, 20_000])));
+    }
+
+    #[test]
     fn empty_reads_retry_then_share_the_skip_budget_and_recover() {
         use LootDecision::*;
         let mut search = Search::default();
-        let filter = LootFilter { max_skips: 2, ..Default::default() };
-        assert!(matches!(search.decide(1, &filter, None), Retry));
-        assert!(matches!(search.decide(1, &filter, None), Retry));
+        let filter = LootFilter {
+            max_skips: 2,
+            ..Default::default()
+        };
+        assert!(matches!(search.decide(1, &filter, None, None), Retry));
+        assert!(matches!(search.decide(1, &filter, None, None), Retry));
         assert_eq!(search.skips, 0);
-        assert!(matches!(search.decide(1, &filter, None), Unreadable));
-        assert!(matches!(search.decide(1, &filter, Some([1; 3])), Skip));
-        assert!(matches!(search.decide(1, &filter, Some([1; 3])), SkipLimit));
+        assert!(matches!(search.decide(1, &filter, None, None), Unreadable));
+        assert!(matches!(search.decide(1, &filter, Some([1; 3]), None), Skip));
+        assert!(matches!(search.decide(1, &filter, Some([1; 3]), None), SkipLimit));
         assert_eq!(search.skips, 2);
-        assert!(matches!(search.decide(1, &filter, Some([500_000; 3])), Attack));
+        assert!(matches!(search.decide(1, &filter, Some([500_000; 3]), None), Attack));
         assert_eq!(search.skips, 0);
-        assert!(matches!(search.decide(1, &filter, None), Retry));
-        assert!(matches!(search.decide(2, &filter, None), Retry));
+        assert!(matches!(search.decide(1, &filter, None, None), Retry));
+        assert!(matches!(search.decide(2, &filter, None, None), Retry));
         assert_eq!(search.misses, 1);
     }
 
@@ -237,15 +355,15 @@ mod tests {
             min_dark: 8000,
             ..Default::default()
         };
-        assert!(f.accepts([500_000, 500_000, 0]));
-        assert!(f.accepts([0, 0, 8000]));
-        assert!(!f.accepts([499_999, 500_000, 7999]));
+        assert!(f.accepts([500_000, 500_000, 0], None));
+        assert!(f.accepts([0, 0, 8000], None));
+        assert!(!f.accepts([499_999, 500_000, 7999], None));
         f.match_any = false;
-        assert!(!f.accepts([500_000, 500_000, 7999]));
-        assert!(f.accepts([500_000, 500_000, 8000]));
+        assert!(!f.accepts([500_000, 500_000, 7999], None));
+        assert!(f.accepts([500_000, 500_000, 8000], None));
         f.min_gold_elixir = 0;
         f.min_dark = 0;
-        assert!(f.accepts([0, 0, 0]));
+        assert!(f.accepts([0, 0, 0], None));
     }
     #[test]
     fn filtering_preserves_the_camera_preset_and_resume_path() {
@@ -280,12 +398,14 @@ mod tests {
     #[test]
     fn panel_loot_tolerates_shifted_rows_split_boxes_and_the_label() {
         let item = |x, y, w, h, score, text: &str| json!({"box":[x,y,w,h],"score":score,"text":text});
-        let detail = |ys: [i64; 3]| json!({"filtered":[
-            item(101, ys[0] - 24, 117, 17, 0.99, "可获得的战利品"),
-            item(98, ys[0], 109, 21, 0.99, "1820646"),
-            item(96, ys[1], 120, 26, 0.99, "1900646"),
-            item(100, ys[2], 76, 24, 0.99, "11728"),
-        ]});
+        let detail = |ys: [i64; 3]| {
+            json!({"filtered":[
+                item(101, ys[0] - 24, 117, 17, 0.99, "可获得的战利品"),
+                item(98, ys[0], 109, 21, 0.99, "1820646"),
+                item(96, ys[1], 120, 26, 0.99, "1900646"),
+                item(100, ys[2], 76, 24, 0.99, "11728"),
+            ]})
+        };
         for ys in [[92, 127, 168], [103, 142, 180], [80, 118, 156]] {
             assert_eq!(panel_loot(&detail(ys)), Some([1_820_646, 1_900_646, 11_728]));
         }
