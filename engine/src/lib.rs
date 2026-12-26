@@ -1,6 +1,8 @@
 //! MaaCoC engine: device access, task lifecycle and recognition tooling.
 
 pub mod army;
+pub mod battle_cards;
+mod card_count;
 pub mod events;
 pub mod frames;
 pub mod loot;

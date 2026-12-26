@@ -62,7 +62,18 @@ export interface MetricsSnapshot {
   resources: { observedMs?: number | null; net: number | null; perHour: number | null; etaMs: number | null }[];
 }
 
+export interface RecognizedCard {
+  id: string;
+  name: string;
+  icon: string;
+  score: number;
+  x: number;
+  count?: number | null;
+}
+
 export interface Status {
+  recognizedCards?: RecognizedCard[];
+  cardsReadAt?: number | null;
   metrics?: MetricsSnapshot;
   taskKind?: "farming" | "readArmy" | "applyArmy" | null;
   connectionFailures?: number;
@@ -129,6 +140,7 @@ export interface EngineApi extends EvidenceApi {
   readonly mode: "tauri" | "mock";
   devices(): Promise<DeviceItem[]>;
   nodes(): Promise<string[]>;
+  recognizedCards(readAt: number): Promise<RecognizedCard[]>;
   armyCards(): Promise<ArmyCard[]>;
   applyArmy(): Promise<Status>;
   readArmy(): Promise<Status>;

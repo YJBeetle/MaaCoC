@@ -21,7 +21,7 @@ const change = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0, signDi
 export class RunPage {
   private readonly battle = new BattlePanel();
   private state: RunPageState | null = null;
-  private readonly preview = new DevicePreview(() => this.renderBattle());
+  private readonly preview = new DevicePreview();
   private readonly loot = el("div", { class: "opponent-loot" });
   private lootKey = "";
   private readonly resources = el("div", { class: "resource-readings" });
@@ -61,7 +61,6 @@ export class RunPage {
 
   clearPreview() {
     this.preview.clear();
-    this.battle.clear();
   }
 
   dispose() {
@@ -98,9 +97,8 @@ export class RunPage {
       ? `${state.frame.width}×${state.frame.height}` : "";
     this.resolution.title = state.status.panel;
 
-    if (!connected || state.runAction === "starting") this.battle.clear();
     this.preview.render(state);
-    this.renderBattle();
+    this.battle.render(connected && !army && state.runAction !== "starting" ? state.status : {});
     this.renderTimeline(state);
     const loot = state.status.latestLoot;
     this.loot.hidden = !loot;
@@ -198,10 +196,6 @@ export class RunPage {
       return row;
     });
     this.resources.replaceChildren(el("div", { class: "run-section-title", text: "仓库资源" }), ...rows);
-  }
-
-  private renderBattle() {
-    if (this.state) this.battle.render(this.state, this.preview.frameTime, () => this.preview.drawCardBar(this.battle.canvas));
   }
 
   private renderTimeline(state: RunPageState) {

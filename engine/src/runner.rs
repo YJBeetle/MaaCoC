@@ -744,6 +744,14 @@ impl Runner {
         self.cached_screencap_png()
     }
 
+    pub fn cached_battle_cards(&self, catalog: &crate::battle_cards::Catalog) -> Vec<crate::battle_cards::Match> {
+        self.controller
+            .as_ref()
+            .and_then(|c| c.cached_image().ok())
+            .map(|image| catalog.recognize(&image))
+            .unwrap_or_default()
+    }
+
     /// Read the controller's latest scaled frame without queueing a capture.
     pub fn cached_screencap_png(&self) -> Result<Vec<u8>> {
         self.check_screen_geometry()?;

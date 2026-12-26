@@ -17,10 +17,29 @@
 .run-grid .stage .res, .run-grid .stage .portrait-note { color: white; background: #100b08b8; }
 .run-grid .stage .res { top: auto; right: auto; bottom: 10px; font-family: inherit; }
 .run-resolution { margin-left: auto; font-size: 12px; color: var(--run-muted); }
-.run-grid .battle-panel { padding: 10px 14px; }
-.run-grid .battle-panel canvas { height: clamp(42px, 10vh, 120px); object-fit: contain; }
-.run-grid .battle-empty { height: clamp(42px, 10vh, 120px); display: grid; place-items: center; }
-.run-grid .battle-empty[hidden] { display: none; }
+.battle-panel { flex: none; padding: 10px 14px; min-width: 0; --card-size: clamp(40px, 6.5vh, 60px); }
+.battle-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; margin-bottom: 8px; }
+.battle-progress, .battle-empty { color: var(--run-muted); font-size: 12px; }
+.battle-empty, .battle-cards { height: calc(var(--card-size) + 30px); }
+.battle-empty { display: grid; place-items: center; }
+.battle-cards {
+  display: flex; gap: 5px; overflow: auto hidden; overscroll-behavior-inline: contain;
+  scrollbar-width: thin; scrollbar-color: var(--run-line) transparent; list-style: none; margin: 0; padding: 0;
+}
+.battle-cards:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 1px; }
+.battle-panel [hidden] { display: none; }
+.battle-card { flex: 1 0 55px; min-width: 0; max-width: 86px; text-align: center; }
+.battle-icon {
+  position: relative; display: grid; place-items: center; width: var(--card-size); height: var(--card-size);
+  background: var(--md-sys-color-surface-container-highest); color: var(--run-muted);
+  margin: 0 auto 3px; border-radius: 8px; font-size: 14px;
+}
+.battle-icon img { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: contain; border-radius: inherit; }
+.battle-count {
+  position: absolute; bottom: -1px; right: -3px; padding: 1px 4px; border-radius: 5px;
+  font-size: 11px; font-weight: 600; color: white; background: #100b08dc;
+}
+.battle-name { display: block; font-size: 11px; line-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-grid .actions { display: flex; flex: none; align-items: center; gap: 18px; }
 .run-grid .actions > md-filled-button { --md-filled-button-container-height: 46px; min-width: 146px; }
 .run-plan { display: grid; gap: 4px; }
@@ -75,9 +94,8 @@
 .timeline-card > summary:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: -3px; }
 @media (max-height: 680px) {
   .run-grid { --run-gap: 8px; }
-  .run-grid .battle-panel { padding: 7px 12px; }
+  .run-grid .battle-panel { padding: 7px 12px; --card-size: 34px; }
   .run-grid .battle-heading { margin-bottom: 4px; }
-  .run-grid .battle-panel canvas, .run-grid .battle-empty { height: 46px; }
   .resource-row { gap: 3px 8px; padding-top: 6px; }
   .loot-amounts { margin-block: 5px; }
   .run-income { row-gap: 4px; }

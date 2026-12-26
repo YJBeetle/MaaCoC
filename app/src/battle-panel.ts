@@ -1,4 +1,5 @@
-import type { Frame, NodeEvent, Settings, Status } from "./api";
+import type { NodeEvent, RecognizedCard, Settings, Status } from "./api";
+import { cardName } from "./pages/army-tools.ts";
 import { el } from "./dom.ts";
 
 const stages: Record<string, string> = {
@@ -62,45 +63,76 @@ export function strategyLabel(settings: Settings): string {
   return settings.tactics.enabled ? `自定义战术 · ${preset}` : preset;
 }
 
-/** Events identify the phase; the card bar itself stays a live image, including
- * counts and disabled cards. No guessed template names or second recognition. */
+type CardReadings = Pick<Status, "recognizedCards" | "cardsReadAt">;
+const heroNames: Record<string, string> = {
+  King: "野蛮人之王", Queen: "弓箭女皇", Prince: "亡灵王子", Warden: "大守护者", Mars: "飞盾战神", Duke: "飞龙公爵",
+};
+
+export function recognizedCardLabel(card: RecognizedCard) {
+  const group = card.id.split("/")[0];
+  const name = (group === "Hero" && heroNames[card.name])
+    || cardName({ id: card.id, group, name: card.name, preview: card.icon }) || card.id;
+  const count = card.count == null ? "" : `×${card.count}`;
+  return { name, count, title: `${name}${count} · 匹配分数 ${card.score.toFixed(3)}` };
+}
+
+function cardItem(card: RecognizedCard) {
+  const { name, count, title } = recognizedCardLabel(card);
+  const item = el("li", { class: "battle-card", title });
+  const icon = el("div", { class: "battle-icon" });
+  const placeholder = el("span", { text: name.slice(0, 1), "aria-hidden": "true" });
+  if (card.icon) {
+    const image = el("img", { alt: "", src: card.icon });
+    image.addEventListener("error", () => image.replaceWith(placeholder), { once: true });
+    icon.append(image);
+  } else {
+    icon.append(placeholder);
+  }
+  if (count) icon.append(el("span", { class: "battle-count", text: count }));
+  item.append(icon, el("span", { class: "battle-name", text: name }));
+  return item;
+}
+
+/** Rendering depends only on recognition results, including when the device preview is off. */
 export class BattlePanel {
   readonly element = el("div", { class: "card bordered battle-panel" });
-  readonly canvas = el("canvas", { "aria-label": "最近的战斗卡牌栏" }) as HTMLCanvasElement;
-  private readonly title = el("span", { text: "卡牌栏" });
-  private capturedAt: number | null = null;
+  private readonly cards = el("ol", { class: "battle-cards", "aria-label": "最近识别的卡牌", tabindex: "0" });
   private readonly progress = el("span", { class: "battle-progress" });
-  private readonly empty = el("div", { class: "battle-empty", text: "进入战斗后显示卡牌栏" });
+  private readonly empty = el("div", { class: "battle-empty", text: "进入战斗后显示识别到的卡牌" });
+  private previous: RecognizedCard[] = [];
+  private readAt: number | null = null;
 
   constructor() {
     const heading = el("div", { class: "battle-heading" });
-    heading.append(this.title, this.progress);
-    this.element.append(heading, this.canvas, this.empty);
+    heading.append(el("span", { text: "最近识别的卡牌" }), this.progress);
+    this.cards.hidden = true;
+    this.element.append(heading, this.cards, this.empty);
   }
 
-  clear() {
-    this.capturedAt = null;
-    this.canvas.hidden = true;
-  }
-
-  render(state: { frame: Frame | null; status: Status; settings: Settings; events: NodeEvent[] }, frameTime: number | null, draw: () => boolean) {
-    const node = currentNode(state.status, state.events);
-    const inBattle = node.startsWith("Tactic") || node.startsWith("Spread") || node.startsWith("Air") || [
-      "BattleReady", "SlideLeft", "Deploy", "FindUnit", "DeployUnit", "FindSiege", "DeploySiege",
-      "FindHero", "DeployHero", "SkillHero", "FindSpell", "DeploySpell", "WaitingEndLoop", "BattleSpeedUp",
-    ].includes(node);
-    const active = state.status.phase === "running" && !state.status.connectionFailures && inBattle;
-    // The card strip belongs to a decoded picture, not the 250 ms UI clock.
-    // Only redraw when the picture really changes.
-    if (active && frameTime && frameTime !== this.capturedAt && draw()) {
-      this.capturedAt = frameTime;
-      this.progress.textContent = new Date(frameTime).toLocaleTimeString("zh-CN", { hour12: false });
+  render({ recognizedCards = [], cardsReadAt }: CardReadings) {
+    const readAt = recognizedCards.length ? cardsReadAt ?? null : null;
+    if (readAt !== this.readAt) {
+      this.progress.textContent = readAt == null ? "" : new Date(readAt).toLocaleTimeString("zh-CN", { hour12: false });
+      this.readAt = readAt;
     }
-    this.title.textContent = !this.capturedAt || (active && this.capturedAt === frameTime) ? "卡牌栏" : "最近卡牌画面";
-    this.progress.hidden = !this.capturedAt;
-    this.canvas.hidden = !this.capturedAt;
-    this.empty.hidden = !!this.capturedAt;
-    this.empty.textContent = !state.settings.frameIntervalMs ? "画面刷新已关闭"
-      : state.frame && !state.frame.landscape ? "设备处于竖屏" : "进入战斗后显示卡牌栏";
+    // Keep the scroll position and decoded icons while polling unchanged slots.
+    for (let i = 0; i < recognizedCards.length; i++) {
+      const card = recognizedCards[i];
+      const previous = this.previous[i];
+      if (!previous) {
+        this.cards.append(cardItem(card));
+      } else if (previous.id !== card.id || previous.count !== card.count || previous.name !== card.name || previous.icon !== card.icon) {
+        this.cards.children[i].replaceWith(cardItem(card));
+      } else if (previous.score !== card.score) {
+        (this.cards.children[i] as HTMLElement).title = recognizedCardLabel(card).title;
+      }
+    }
+    if (this.previous.length !== recognizedCards.length) {
+      while (this.cards.children.length > recognizedCards.length) this.cards.lastElementChild!.remove();
+      this.cards.hidden = !recognizedCards.length;
+      this.empty.hidden = !!recognizedCards.length;
+      if (!recognizedCards.length) this.cards.scrollLeft = 0;
+    }
+    this.previous = recognizedCards;
   }
 }

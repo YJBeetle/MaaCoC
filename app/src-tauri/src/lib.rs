@@ -99,6 +99,7 @@ pub struct Status {
     pub detail: String,
     /// A task can fail while its device connection remains usable.
     pub task_error: String,
+    pub cards_read_at: Option<u64>,
     pub battles: usize,
     pub uptime_ms: u64,
     pub current_node: String,
@@ -132,7 +133,72 @@ pub enum TaskKind {
     ApplyArmy,
 }
 
+#[derive(Clone, Serialize)]
+struct RecognizedCard {
+    id: String,
+    name: String,
+    score: f64,
+    icon: String,
+    x: usize,
+    count: Option<u32>,
+}
+
+#[derive(Default)]
+struct BattleCards {
+    catalog: maacoc_engine::battle_cards::Catalog,
+    read_at: Option<u64>,
+    results: Vec<RecognizedCard>,
+}
+
+impl BattleCards {
+    fn observe(&mut self, event: &NodeEvent, runner: &Runner) {
+        if event.kind != "action" || !event.hit {
+            return;
+        }
+        match event.node.as_str() {
+            "SpreadZoom" => (),
+            "SpreadZoomAgain" | "SpreadPan" if self.results.is_empty() => (),
+            _ => return,
+        }
+        self.results = runner
+            .cached_battle_cards(&self.catalog)
+            .into_iter()
+            .map(|card| RecognizedCard {
+                id: card.id,
+                name: card.name,
+                x: card.x,
+                score: card.score,
+                count: card.count,
+                icon: if card.icon.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "data:image/png;base64,{}",
+                        base64::engine::general_purpose::STANDARD.encode(card.icon)
+                    )
+                },
+            })
+            .collect();
+        self.read_at = Some((event.wall * 1000.0) as u64);
+    }
+}
+
+// Icons travel only when a new reading arrives, never on every status tick.
+#[tauri::command]
+async fn recognized_cards(state: State<'_, AppState>, read_at: u64) -> Result<Vec<RecognizedCard>, String> {
+    state
+        .request(move |inner| {
+            Ok(if inner.cards.read_at == Some(read_at) {
+                inner.cards.results.clone()
+            } else {
+                Vec::new()
+            })
+        })
+        .await
+}
+
 struct Inner {
+    cards: BattleCards,
     task: Option<TaskKind>,
     metrics: metrics::Metrics,
     history: history::History,
@@ -177,6 +243,7 @@ pub struct Paths {
 impl Inner {
     fn new(settings: Settings, log_dir: String) -> Self {
         Self {
+            cards: Default::default(),
             runner: None,
             settings,
             recorder: None,
@@ -217,6 +284,8 @@ impl Inner {
         self.clear_ui_events = true;
         self.last_reco = 0;
         if kind == TaskKind::Farming {
+            self.cards.results.clear();
+            self.cards.read_at = None;
             self.metrics
                 .start_with_strategy(self.settings.strategy, self.settings.tactics.enabled);
             self.watchdog = Default::default();
@@ -488,6 +557,7 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
             let outcome = assets_dir(&app).and_then(|assets| {
                 let mut runner = Runner::connect_address(&assets, preferred.as_deref()).map_err(|e| e.to_string())?;
                 runner.enable_farming_history_pruning().map_err(|e| e.to_string())?;
+                inner.cards.catalog = maacoc_engine::battle_cards::Catalog::load(&assets);
                 Ok(runner)
             });
             match outcome {
@@ -658,6 +728,7 @@ fn restore_after_farming(inner: &mut Inner) {
 fn status_of(inner: &Inner) -> Status {
     let metrics = inner.metrics.snapshot();
     Status {
+        cards_read_at: inner.cards.read_at,
         battles: metrics.battles,
         metrics,
         task_kind: inner.task,
@@ -698,6 +769,7 @@ fn close_device(inner: &mut Inner) {
     }
     inner.connection_failures = 0;
     inner.last_connection_check = None;
+    inner.cards = Default::default();
     drop(inner.runner.take());
 }
 
@@ -770,6 +842,9 @@ fn drain_events(inner: &mut Inner) {
     };
     for event in &fresh {
         if inner.task == Some(TaskKind::Farming) {
+            if let Some(runner) = inner.runner.as_ref() {
+                inner.cards.observe(event, runner);
+            }
             inner.metrics.observe(event);
         }
         if event.kind == "recognition" && event.reco_id > 0 {
@@ -930,6 +1005,7 @@ pub fn run() {
             paths,
             devices,
             nodes,
+            recognized_cards,
             army_cards,
             apply_army,
             read_army,

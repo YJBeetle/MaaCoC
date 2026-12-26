@@ -37,6 +37,12 @@ export function createMockApi(): EngineApi {
   let settings: Settings = { ...DEFAULT_SETTINGS };
   if (new URLSearchParams(location.search).get("army") === "sample") settings.army = structuredClone(sampleArmy);
   let status: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "" };
+  if (new URLSearchParams(location.search).get("cards") === "sample") {
+    status.cardsReadAt = Date.now();
+    status.recognizedCards = cards.slice(0, 10).map((card, i) => ({
+      id: card.id, name: card.name, icon: card.preview, score: 0.982, x: 91 + i * 96, count: i < 4 ? 11 - i : null,
+    }));
+  }
   if (new URLSearchParams(location.search).get("storage") === "sample") {
     const readAt = Date.now() / 1000 - 20;
     status.resources = [
@@ -102,6 +108,7 @@ export function createMockApi(): EngineApi {
     async devices() {
       return [{ label: "模拟设备", address: "preview" }];
     },
+    async recognizedCards() { return status.recognizedCards ?? []; },
     async armyCards() { return cards; },
     async readArmy() { settings = { ...settings, army: structuredClone(sampleArmy) }; status = { ...status, phase: "ready", detail: "已读取手机卡组" }; return status; },
     async readArmyResult() { return settings; },

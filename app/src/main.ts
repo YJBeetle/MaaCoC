@@ -73,6 +73,7 @@ async function loadApi(): Promise<EngineApi> {
       readEvidence: id => call("read_evidence", { id }),
       devices: () => call("devices"),
       nodes: () => call("nodes"),
+      recognizedCards: readAt => call("recognized_cards", { readAt }),
       armyCards: () => call("army_cards"),
       readArmy: () => call("read_army"),
       readArmyResult: () => call("read_army_result"),
@@ -419,6 +420,13 @@ async function tick() {
   try {
     const status = await api.status();
     if (current !== generation) return;
+    if (status.cardsReadAt && !status.recognizedCards) {
+      if (state.status.cardsReadAt === status.cardsReadAt) status.recognizedCards = state.status.recognizedCards;
+      if (!status.recognizedCards) {
+        status.recognizedCards = await api.recognizedCards(status.cardsReadAt).catch(() => undefined);
+        if (current !== generation) return;
+      }
+    }
     if (state.status.metrics?.active && !status.metrics?.active) void refreshHistory();
     if (status.phase === "idle" || status.phase === "connecting" || status.phase === "error") {
       if (state.status.phase !== status.phase) {
