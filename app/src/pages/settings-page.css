@@ -1,0 +1,86 @@
+.settings-page {
+  flex: none;
+  display: grid;
+  grid-template-columns: clamp(150px, 18%, 206px) minmax(0, 1fr);
+  align-items: start;
+  gap: 20px;
+  width: 100%;
+  max-width: 1110px;
+  margin-inline: auto;
+}
+.settings-page [role="tablist"] {
+  position: sticky;
+  top: 0;
+  display: grid;
+  gap: 5px;
+}
+.settings-page [role="tab"] {
+  height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 16px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--md-sys-color-on-surface-variant);
+  background: transparent;
+  border: none;
+  border-radius: 24px;
+  cursor: pointer;
+  --md-icon-size: 20px;
+}
+.settings-page [role="tab"]:hover { background: var(--md-sys-color-surface-container-high); }
+.settings-page [role="tab"][aria-selected="true"] {
+  color: var(--md-sys-color-on-secondary-container);
+  background: var(--md-sys-color-secondary-container);
+  font-weight: 500;
+}
+.settings-page header {
+  padding: 12px 20px;
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.settings-page h2 { font-size: 18px; font-weight: 500; margin: 0; }
+.settings-page .field { padding: 14px 20px; min-height: 68px; }
+.settings-page .hint { line-height: 1.55; overflow-wrap: anywhere; }
+.settings-page .settings-error { padding: 10px 20px; font-size: 13px; }
+.settings-page .settings-error:empty { display: none; }
+.settings-page .settings-error, .settings-page .device-offline .hint,
+.settings-page #f-reset .k { color: var(--md-sys-color-error); }
+.settings-page #f-log .hint { user-select: text; cursor: text; }
+.settings-page md-switch, .settings-page md-text-button, .settings-page .settings-sizes { flex-shrink: 0; }
+.settings-page .settings-sizes { display: flex; align-items: center; gap: 6px; }
+.settings-page md-outlined-select, .settings-page input {
+  width: clamp(245px, 42%, 340px);
+  min-width: 0;
+  flex: none;
+}
+.settings-page input {
+  background: transparent;
+  color: inherit;
+  border-radius: 4px;
+  border: 1px solid var(--md-sys-color-outline);
+  padding: 10px 14px;
+  font: inherit;
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+.settings-page input:disabled { opacity: .5; }
+.settings-page [role="tab"]:focus-visible, .settings-page input:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: 2px;
+}
+.settings-page dialog {
+  max-width: 390px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 20px;
+  background: var(--md-sys-color-surface-container-high);
+  color: inherit;
+  padding: 22px;
+}
+.settings-page dialog::backdrop { background: rgb(0 0 0 / 48%); }
+.settings-page dialog p { font-size: 14px; line-height: 1.6; color: var(--md-sys-color-on-surface-variant); }
+.settings-page dialog > div { display: flex; justify-content: end; gap: 10px; }

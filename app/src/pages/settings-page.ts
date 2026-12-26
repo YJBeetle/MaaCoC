@@ -1,9 +1,22 @@
-import type { DeviceItem, Settings, Strategy, LootFilter } from "../api";
+import type { DeviceItem, Settings, Strategy, LootFilter, Status, Paths } from "../api";
 import { DEFAULT_SETTINGS } from "../api";
 import { el } from "../dom";
-import { applyTheme, type ThemeMode } from "../theme";
+import { type ThemeMode } from "../theme";
+import type { SettingsPatch } from "../session";
+import { version as appVersion } from "../../package.json";
+import "./settings-page.css";
+
+interface SettingsActions {
+  refreshDevices(): Promise<void>;
+  changeScreenSize(reset: boolean): Promise<void>;
+}
 
 interface SettingsPageState {
+  status: Status;
+  paths: Paths;
+  sizeBusy: boolean;
+  linking: boolean;
+  runAction: "starting" | "stopping" | null;
   settings: Settings;
   devices: DeviceItem[];
   nodes: string[];
@@ -40,59 +53,148 @@ const THEME_MODES: Option[] = [
   { value: "dark", label: "深色" },
 ];
 
+const groups = [
+  ["device", "设备", "devices", "设备连接", ["device", "autostart", "size"]],
+  ["farm", "挂机", "play_circle", "仓库与收益筛选", [
+    "full-stop", "loot-enabled", "loot-adapt", "loot-mode", "loot-gold", "loot-elixir", "loot-dark", "loot-total", "loot-skips",
+  ]],
+  ["strategy", "战斗", "swords", "战斗策略", ["strategy", "tactics"]],
+  ["look", "界面", "palette", "界面与预览", ["theme", "interval"]],
+  ["advanced", "高级与诊断", "troubleshoot", "高级与诊断", ["entry", "misses", "overlay", "record", "log", "version", "reset"]],
+] as const;
+
 function buildSettingsPage(): HTMLElement {
-  const wrap = el("div", { class: "column" });
-  const device = el("div", { class: "card bordered", id: "card-device" });
-  device.append(
-    el("div", { class: "sect", text: "设备" }),
-    el("div", { class: "field", id: "f-device" }),
-    el("div", { class: "field", id: "f-entry" }),
-    el("div", { class: "field", id: "f-strategy" }),
-    el("div", { class: "field", id: "f-full-stop" }),
-    el("div", { class: "field", id: "f-interval" }),
-    el("div", { class: "field", id: "f-autostart" }),
-  );
+  const wrap = el("div", { class: "settings-page" });
+  const tabs = el("div", { role: "tablist", "aria-label": "设置分类", "aria-orientation": "vertical" });
+  const buttons: HTMLButtonElement[] = [];
+  const panels: HTMLElement[] = [];
+  const selectTab = (index: number) => {
+    buttons.forEach((button, i) => {
+      button.setAttribute("aria-selected", String(i === index));
+      button.tabIndex = i === index ? 0 : -1;
+      panels[i].hidden = i !== index;
+    });
+    if (wrap.parentElement) wrap.parentElement.scrollTop = 0;
+  };
 
-  const loot = el("div", { class: "card bordered" });
-  loot.append(el("div", { class: "sect", text: "开战收益筛选" }));
-  for (const id of ["enabled", "mode", "gold", "elixir", "dark", "total", "skips"]) {
-    loot.append(el("div", { class: "field", id: `f-loot-${id}` }));
-  }
-
-  const diag = el("div", { class: "card bordered" });
-  diag.append(
-    el("div", { class: "sect", text: "诊断" }),
-    el("div", { class: "field", id: "f-misses" }),
-    el("div", { class: "field", id: "f-overlay" }),
-    el("div", { class: "field", id: "f-record" }),
-  );
-
-  const look = el("div", { class: "card bordered" });
-  look.append(el("div", { class: "sect", text: "外观" }), el("div", { class: "field", id: "f-theme" }));
-
-  const about = el("div", { class: "card bordered" });
-  about.append(
-    el("div", { class: "sect", text: "关于" }),
-    el("div", { class: "field", id: "f-log" }),
-    el("div", { class: "field", id: "f-version" }),
-    el("div", { class: "field danger", id: "f-reset" }),
-  );
-
-  wrap.append(device, loot, diag, look, about);
+  wrap.append(tabs);
+  groups.forEach(([id, label, icon, title, fields], index) => {
+    const button = el("button", {
+      type: "button", role: "tab", id: `settings-${id}`, "aria-controls": `card-${id}`,
+    });
+    button.append(el("md-icon", { text: icon, "aria-hidden": "true" }), label);
+    button.addEventListener("click", () => selectTab(index));
+    button.addEventListener("keydown", (e) => {
+      const n = groups.length;
+      const next = { ArrowDown: (index + 1) % n, ArrowUp: (index + n - 1) % n, Home: 0, End: n - 1 }[e.key];
+      if (next === undefined) return;
+      e.preventDefault();
+      selectTab(next);
+      buttons[next].focus();
+    });
+    buttons.push(button);
+    tabs.append(button);
+    const panel = el("section", {
+      class: "card bordered", role: "tabpanel", id: `card-${id}`, "aria-labelledby": button.id,
+    });
+    const header = el("header");
+    header.append(el("h2", { text: title }));
+    panel.append(header);
+    for (const field of fields) panel.append(el("div", { class: "field", id: `f-${field}` }));
+    panels.push(panel);
+    wrap.append(panel);
+  });
+  selectTab(0);
   return wrap;
 }
 
 export class SettingsPage {
   readonly element = buildSettingsPage();
 
-  private lootFilter = DEFAULT_SETTINGS.lootFilter;
-
   private updateLoot = (patch: Partial<LootFilter>) => {
-    this.lootFilter = { ...this.lootFilter, ...patch };
-    void this.persist({ lootFilter: this.lootFilter });
+    void this.persist({ lootFilter: patch });
   };
 
-  constructor(private persist: (next: Partial<Settings>) => Promise<void>) {}
+  private refreshing = false;
+  private readonly refresh = el("md-text-button", { text: "刷新设备" });
+  private readonly refreshError = el("div", { class: "settings-error", role: "alert" });
+  private readonly setSize = el("md-outlined-button", { text: "设为 1080×1920" });
+  private readonly resetSize = el("md-text-button", { text: "恢复默认" });
+  private readonly reset = el("md-text-button", { text: "重置" });
+
+  constructor(private persist: (next: SettingsPatch) => Promise<void>, actions: SettingsActions) {
+    this.element.querySelector("#card-device header")!.append(this.refresh);
+    this.element.querySelector("#f-device")!.after(this.refreshError);
+    this.refresh.addEventListener("click", async () => {
+      if (this.refreshing) return;
+      this.refreshing = true;
+      this.refresh.toggleAttribute("disabled", true);
+      this.refresh.textContent = "刷新中…";
+      this.refreshError.textContent = "";
+      try {
+        await actions.refreshDevices();
+      } catch (error) {
+        this.refreshError.textContent = String(error);
+      } finally {
+        this.refreshing = false;
+        this.refresh.textContent = "刷新设备";
+        this.refresh.toggleAttribute("disabled", false);
+      }
+    });
+    const sizes = el("div", { class: "settings-sizes" });
+    this.setSize.addEventListener("click", () => void actions.changeScreenSize(false));
+    this.resetSize.addEventListener("click", () => void actions.changeScreenSize(true));
+    sizes.append(this.setSize, this.resetSize);
+    this.fieldOf("f-size", "设备分辨率", "连接设备后可调整。")!.append(sizes);
+    this.setupReset();
+  }
+
+  private setupReset() {
+    const dialog = el("dialog", { "aria-labelledby": "reset-title" });
+    const cancel = el("md-text-button", { text: "取消", autofocus: "" });
+    const confirm = el("md-outlined-button", { text: "确认重置" });
+    const buttons = el("div");
+    buttons.append(cancel, confirm);
+    dialog.append(el("h2", { text: "恢复默认设置？", id: "reset-title" }),
+      el("p", { text: "将清除本地卡组、战术和设备选择。手机上的军队不会改变。" }), buttons);
+    this.reset.addEventListener("click", () => dialog.showModal());
+    cancel.addEventListener("click", () => dialog.close());
+    confirm.addEventListener("click", () => {
+      dialog.close();
+      if (!this.reset.hasAttribute("disabled")) {
+        void this.persist({ ...DEFAULT_SETTINGS });
+      }
+    });
+    this.fieldOf("f-reset", "恢复默认设置", "断开连接后可重置。将清除本地卡组、战术与设备选择。")!
+      .append(this.reset, dialog);
+  }
+
+  private renderDevice(state: SettingsPageState) {
+    const { phase, panel } = state.status;
+    const connected = phase === "ready" || phase === "running";
+    const preferred = state.settings.preferredDevice;
+    const selected = state.devices.find(d => d.address === preferred);
+    const offline = !!preferred && !selected && !connected && phase !== "connecting";
+    const options = state.devices.map(d => ({ value: d.address, label: d.label }));
+    if (preferred && !selected) options.unshift({ value: preferred, label: preferred });
+    if (!preferred && options.length) options.unshift({ value: "", label: "请选择设备" });
+    const hint = connected ? "断开连接后可切换设备。" : offline
+      ? "首选设备离线，请刷新列表或手动选择其他设备。"
+      : preferred ? "连接时只使用指定的设备。" : "选择要连接的手机，再点击右上角连接设备。";
+    const select = this.syncSelect("f-device", "首选设备", hint, options, preferred ?? "",
+      value => { if (value) void this.persist({ preferredDevice: value }); }, "未检测到设备");
+    if (select) select.disabled = connected || phase === "connecting" || state.linking || !state.devices.length || this.refreshing;
+    this.element.querySelector("#f-device")!.classList.toggle("device-offline", offline);
+    this.refresh.toggleAttribute("disabled", this.refreshing || state.linking || phase === "connecting");
+
+    const disabled = phase !== "ready" || state.sizeBusy || state.linking || !!state.runAction;
+    this.setSize.toggleAttribute("disabled", disabled);
+    this.resetSize.toggleAttribute("disabled", disabled);
+    const size = panel || (connected ? "暂未读取分辨率" : "连接设备后可调整");
+    this.fieldOf("f-size", "设备分辨率", state.sizeBusy ? "正在调整分辨率…" : size + "。挂机时自动设为 1080×1920，结束后恢复默认。");
+    this.syncSwitch("f-autostart", "连接后自动开始挂机", "启用后，成功连接设备就开始刷资源。",
+      state.settings.autoStart, value => void this.persist({ autoStart: value }));
+  }
 
   /** Controls are created the first time they are needed and only updated
       afterwards. Rebuilding them on every 250 ms poll made the outlined selects
@@ -131,12 +233,11 @@ export class SettingsPage {
     if (!field) return null;
     const items = options.length ? options : [{ value: "-", label: emptyLabel }];
     const wanted = options.length ? value : "-";
-    const signature = items.map((o) => o.value).join("\n");
+    const signature = JSON.stringify(items);
     let select = field.querySelector<Select>("md-outlined-select");
     if (select?.dataset.items !== signature || select.value !== wanted) {
       const fresh = el("md-outlined-select") as Select;
       fresh.setAttribute("aria-label", title);
-      fresh.style.minWidth = "260px";
       fresh.disabled = !options.length;
       fresh.dataset.items = signature;
       fresh.addEventListener("change", () => onChange(fresh.value));
@@ -169,14 +270,13 @@ export class SettingsPage {
   }
 
   private syncNumber(id: string, title: string, value: number, min: number, max: number, key: keyof LootFilter, disabled: boolean) {
-    const field = this.fieldOf(id, title, key === "maxSkips" ? "达到上限后停止，避免一直消耗搜索费用。" : "输入整数，0 表示不限制该项。单位：资源数量。");
+    const field = this.fieldOf(id, title, key === "maxSkips" ? "用完次数后，下一位对手仍未达标或读不清时停止。" : undefined);
     if (!field) return;
     let input = field.querySelector<HTMLInputElement>("input");
     if (!input) {
       input = document.createElement("input");
       input.type = "number"; input.min = String(min); input.max = String(max); input.step = "1";
       input.setAttribute("aria-label", title);
-      input.style.cssText = "width:260px;max-width:100%;padding:12px;border:1px solid var(--md-sys-color-outline);border-radius:4px;background:transparent;color:inherit;font:inherit;box-sizing:border-box";
       const control = input;
       input.addEventListener("change", () => {
         const number = control.valueAsNumber;
@@ -190,51 +290,57 @@ export class SettingsPage {
   }
 
   render(state: SettingsPageState) {
-    this.lootFilter = state.settings.lootFilter ?? DEFAULT_SETTINGS.lootFilter;
-    const loot = this.lootFilter;
+    this.renderDevice(state);
+    const busy = state.running || state.linking || !!state.runAction || state.status.phase === "connecting";
+    const loot = state.settings.lootFilter ?? DEFAULT_SETTINGS.lootFilter;
     const enabled = this.syncSwitch("f-loot-enabled", "启用收益筛选", "停止后修改，下一次开始生效。战利品连续三次读不清会跳过对手，计入连续跳过上限。", loot.enabled, (v) => this.updateLoot({ enabled: v }));
-    enabled?.toggleAttribute("disabled", state.running);
-    const mode = this.syncSelect("f-loot-mode", "条件关系", "只计算大于 0 的门槛；全部为 0 时不限制收益。", [{value:"any",label:"任一条件满足就开战"},{value:"all",label:"全部条件满足才开战"}], loot.matchAny ? "any" : "all", (v) => this.updateLoot({matchAny:v === "any"}), "—");
-    if (mode) mode.disabled = state.running || !loot.enabled;
-    for (const [id,title,key] of [["gold","最低金币","minGold"],["elixir","最低圣水","minElixir"],["dark","最低黑油","minDark"],["total","最低金币＋圣水合计","minGoldElixir"],["skips","连续跳过上限","maxSkips"]] as const) {
-      this.syncNumber(`f-loot-${id}`, title, loot[key], key === "maxSkips" ? 1 : 0, key === "maxSkips" ? 1000 : 1000000000, key, state.running || !loot.enabled);
+    enabled?.toggleAttribute("disabled", busy);
+    const adapt = this.syncSwitch("f-loot-adapt", "按仓库余量筛选",
+      "需开启满仓停止。忽略已满资源，门槛不超过剩余容量，金水合计仅计算可存入的部分。读数不可靠时沿用原条件。",
+      loot.adaptToStorage, value => this.updateLoot({ adaptToStorage: value }));
+    adapt?.toggleAttribute("disabled", busy || !loot.enabled || !state.settings.stopWhenFull);
+    const mode = this.syncSelect("f-loot-mode", "条件关系", "只计算大于 0 的门槛，全部为 0 时不限制收益。",
+      [{ value: "any", label: "任一条件满足就开战" }, { value: "all", label: "全部条件满足才开战" }],
+      loot.matchAny ? "any" : "all", v => this.updateLoot({ matchAny: v === "any" }), "—");
+    if (mode) mode.disabled = busy || !loot.enabled;
+    for (const [id, title, key] of [
+      ["gold", "最低金币", "minGold"], ["elixir", "最低圣水", "minElixir"],
+      ["dark", "最低黑油", "minDark"], ["total", "最低金币＋圣水合计", "minGoldElixir"],
+      ["skips", "连续跳过上限", "maxSkips"],
+    ] as const) {
+      this.syncNumber(`f-loot-${id}`, title, loot[key], key === "maxSkips" ? 1 : 0, key === "maxSkips" ? 1000 : 1000000000, key, busy || !loot.enabled);
     }
 
     const strategy = this.syncSelect(
       "f-strategy", "投放策略", "停止后切换，下一次开始生效。分散预设会缩小、拖动画面后在左侧多点投放。",
-      [{ value: "spells-first", label: "法术优先（原有顺序）" }, { value: "units-first", label: "兵种优先" }, { value: "left-spread", label: "左侧分散投放" }, { value: "air-probe", label: "气球探路 + 分散投放" }],
+      [{ value: "spells-first", label: "法术优先" }, { value: "units-first", label: "兵种优先" }, { value: "left-spread", label: "左侧分散投放" }, { value: "air-probe", label: "气球探路 + 分散投放" }],
       state.settings.strategy, (value) => void this.persist({ strategy: value as Strategy }), "—",
     );
-    if (strategy) strategy.disabled = state.running;
+    if (strategy) strategy.disabled = busy;
+    const tactics = state.settings.tactics;
+    this.fieldOf("f-tactics", "自定义战术", tactics.enabled
+      ? `已启用 ${tactics.steps.length} 个步骤。执行后按所选策略投放剩余卡牌。`
+      : "未启用。可在配卡页的战术选项卡中设置投放顺序和位置。");
     const fullStop = this.syncSwitch("f-full-stop", "满仓后停止刷资源", "金币、圣水和黑油全部达到容量时停止；无法读取时提示并继续。", state.settings.stopWhenFull, (v) => void this.persist({ stopWhenFull: v }));
-    if (fullStop) fullStop.toggleAttribute("disabled", state.running);
+    if (fullStop) fullStop.toggleAttribute("disabled", busy);
 
-    this.syncSelect(
-      "f-device",
-      "设备",
-      "仅一个设备时自动选中",
-      [...(state.devices.length > 1 && !state.devices.some(d => d.address === state.settings.preferredDevice) ? [{ value: "", label: "请选择设备" }] : []), ...state.devices.map((d) => ({ value: d.address, label: d.label }))],
-      state.devices.find(d => d.address === state.settings.preferredDevice)?.address ?? (state.devices.length === 1 ? state.devices[0].address : ""),
-      (value) => void this.persist({ preferredDevice: value || null }),
-      "未检测到设备",
-    );
-    this.syncSelect(
+    const entry = this.syncSelect(
       "f-entry",
       "任务入口",
-      undefined,
+      "常规挂机请保留 Main。切换入口可能跳过部分流程。",
       asOptions(state.nodes.length ? state.nodes : ["Main"]),
       state.settings.entry,
       (value) => void this.persist({ entry: value }),
       "未加载资源",
     );
+    if (entry) entry.disabled = busy;
     this.syncSelect("f-interval", "画面刷新", undefined, REFRESH_RATES, String(state.settings.frameIntervalMs), (value) =>
       void this.persist({ frameIntervalMs: Number(value) }),
       "—",
     );
-    this.syncSwitch("f-autostart", "连接后开始刷资源", undefined, state.settings.autoStart, (v) => void this.persist({ autoStart: v }));
     this.syncSwitch("f-misses", "显示识别明细", undefined, state.settings.showMisses, (v) => void this.persist({ showMisses: v }));
     this.syncSwitch("f-overlay", "画面叠加命中框", undefined, state.settings.overlayHits, (v) => void this.persist({ overlayHits: v }));
-    this.syncSwitch("f-record", "记录节点画面", "保存到应用数据目录下的 frames", state.settings.recordFrames, (v) => void this.persist({ recordFrames: v }));
+    this.syncSwitch("f-record", "记录节点画面", "新录制的画面保留至多 500 张或 128 MiB，超过上限时清理最旧的录制。", state.settings.recordFrames, (v) => void this.persist({ recordFrames: v }));
     this.syncSelect(
       "f-theme",
       "外观",
@@ -242,12 +348,12 @@ export class SettingsPage {
       THEME_MODES,
       state.settings.themeMode,
       (value) => {
-        applyTheme(value as ThemeMode);
         void this.persist({ themeMode: value as ThemeMode });
       },
       "跟随系统",
     );
 
+    this.fieldOf("f-log", "日志目录", state.paths.logDir || "暂未获取");
     const version = this.fieldOf("f-version", "版本");
     if (version) {
       let text = version.querySelector("code");
@@ -255,18 +361,9 @@ export class SettingsPage {
         text = el("code");
         version.appendChild(text);
       }
-      const textValue = `0.1.0 · ${state.mode}`;
+      const textValue = `${appVersion} · ${state.mode}`;
       if (text.textContent !== textValue) text.textContent = textValue;
     }
-    const reset = this.fieldOf("f-reset", "恢复默认设置");
-    if (reset && !reset.querySelector("md-text-button")) {
-      const btn = el("md-text-button");
-      btn.appendChild(el("span", { text: "重置" }));
-      btn.addEventListener("click", () => {
-        void this.persist({ ...DEFAULT_SETTINGS }).then(() => applyTheme(DEFAULT_SETTINGS.themeMode));
-      });
-      reset.appendChild(btn);
-    }
-    reset?.querySelector("md-text-button")?.toggleAttribute("disabled", state.running);
+    this.reset.toggleAttribute("disabled", busy || state.status.phase === "ready");
   }
 }

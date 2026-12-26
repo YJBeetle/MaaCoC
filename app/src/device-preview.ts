@@ -4,8 +4,8 @@ import { PreviewImage } from "./preview-image";
 
 interface PreviewState {
   frame: Frame | null;
-  status: { phase: Phase; panel: string };
-  settings: { overlayHits: boolean };
+  status: { phase: Phase };
+  settings: { overlayHits: boolean; frameIntervalMs: number };
   events: NodeEvent[];
 }
 
@@ -15,18 +15,25 @@ export class DevicePreview {
   private ui = {
     frameImg: el("img", { id: "frame-img", alt: "设备画面" }),
     badge: el("span", { class: "res", text: "" }),
-    panel: el("span", { class: "panel", id: "panel-size", text: "" }),
     overlay: el("canvas", { id: "overlay" }) as HTMLCanvasElement,
     void: el("div", { class: "void", text: "未连接设备" }),
     portraitNote: el("div", { class: "portrait-note", text: "设备处于竖屏，游戏不在前台" }),
   };
-  private state: PreviewState = { frame: null, status: { phase: "idle", panel: "" }, settings: { overlayHits: false }, events: [] };
+  private state: PreviewState = { frame: null, status: { phase: "idle" }, settings: { overlayHits: false, frameIntervalMs: 0 }, events: [] };
   private image = new PreviewImage(this.ui.frameImg, () => this.drawOverlay());
+  // The running controller may return the same cached frame repeatedly.
+  private lastChange: number | null = null;
   private observer = new ResizeObserver(() => this.drawOverlay());
 
   constructor(onFrameLoaded: () => void = () => {}) {
     this.observer.observe(this.element);
     this.ui.frameImg.addEventListener("load", onFrameLoaded);
+  }
+
+  get frameTime(): number | null {
+    if (!this.image.ready || !this.state.settings.frameIntervalMs || !this.lastChange) return null;
+    return Date.now() - this.lastChange > Math.max(5000, this.state.settings.frameIntervalMs * 3)
+      ? null : this.lastChange;
   }
 
   /** Crop in the same 1280×720 coordinate space as pipeline recognition. */
@@ -45,6 +52,7 @@ export class DevicePreview {
 
   clear() {
     this.image.clear();
+    this.lastChange = null;
     this.state = { ...this.state, frame: null };
   }
 
@@ -64,25 +72,30 @@ export class DevicePreview {
   render(next: PreviewState) {
     this.state = next;
     const frame = this.state.frame;
-    if (!frame) {
+    if (!frame || !next.settings.frameIntervalMs) {
+      if (this.lastChange !== null) this.clear();
       const phase = this.state.status.phase;
-      this.ui.void.textContent = phase === "connecting" ? "连接中…" : phase === "ready" || phase === "running" ? "正在获取设备画面…" : "未连接设备";
+      this.ui.void.textContent = phase === "connecting" ? "连接中…"
+        : phase !== "ready" && phase !== "running" ? "未连接设备"
+        : !next.settings.frameIntervalMs ? "画面刷新已关闭，可在设置中开启" : "正在获取设备画面…";
       this.showStageChildren([this.ui.void]);
       return;
     }
-    this.image.update(frame.dataUrl);
-    this.ui.badge.textContent = `${frame.width}×${frame.height}`;
-    this.ui.badge.classList.toggle("warn", !frame.landscape);
-    this.ui.panel.textContent = this.state.status.panel;
-    const children: HTMLElement[] = [this.ui.frameImg, this.ui.badge];
-    if (this.state.status.panel) children.push(this.ui.panel);
+    if (this.image.update(frame.dataUrl)) this.lastChange = frame.receivedAt ?? Date.now();
+    const age = Date.now() - (this.lastChange ?? Date.now());
+    const unchanged = age > Math.max(5000, next.settings.frameIntervalMs * 3);
+    const children: HTMLElement[] = [this.ui.frameImg];
+    if (unchanged) {
+      this.ui.badge.textContent = `画面已 ${Math.floor(age / 1000)} 秒未变化`;
+      children.push(this.ui.badge);
+    }
     if (!frame.landscape) children.push(this.ui.portraitNote);
     // In portrait the events on screen came from a landscape frame, so their
     // boxes land anywhere but where the button actually is.
-    const overlay = this.state.settings.overlayHits && frame.landscape;
+    const overlay = this.state.settings.overlayHits && frame.landscape && !unchanged;
     if (overlay) children.push(this.ui.overlay);
     this.showStageChildren(children);
-    if (overlay) this.drawOverlay();
+    if (overlay && this.image.ready) this.drawOverlay();
   }
 
   private drawOverlay() {

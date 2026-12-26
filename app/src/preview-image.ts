@@ -7,8 +7,12 @@ export class PreviewImage {
 
   constructor(private image: HTMLImageElement, private onLoad: () => void) {}
 
+  get ready() {
+    return !!this.source && !this.cancelPending && this.image.complete && !!this.image.naturalWidth;
+  }
+
   update(source: string) {
-    if (source === this.source) return;
+    if (source === this.source) return false;
     this.cancelPending?.();
     this.source = source;
 
@@ -37,6 +41,7 @@ export class PreviewImage {
       this.source = "";
     };
     pending.src = url;
+    return true;
   }
 
   clear() {

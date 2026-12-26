@@ -23,12 +23,13 @@ import { StatsPage } from "./pages/stats-page";
 import { ArmyPage } from "./pages/army-page";
 import { SettingsPage } from "./pages/settings-page";
 import { runStage } from "./battle-panel";
+import { SettingsQueue, mergeSettings, requireDevice, selectAddress, type SettingsPatch } from "./session";
 
 const stateLabels: Record<Phase, string> = {
   idle: "未连接",
   connecting: "连接中",
   ready: "已连接",
-  running: "战斗中",
+  running: "已连接",
   error: "出错",
 };
 
@@ -47,6 +48,8 @@ const state = {
   error: "",
   runAction: null as "starting" | "stopping" | null,
   runError: "",
+  pollError: "",
+  frameError: "",
   autoConnect: false,
 };
 
@@ -101,28 +104,58 @@ function setLabel(host: HTMLElement, className: string, text: string) {
 
 const ui = {
   title: el("h1", { text: "挂机刷资源", id: "page-title" }),
-  chip: el("span", { id: "status-note" }),
+  chip: el("span", { id: "status-note", role: "status" }),
+  dismiss: el("button", { id: "dismiss-error", type: "button", text: "×", "aria-label": "关闭操作错误提示" }),
   meta: el("span", { class: "meta", id: "run-meta", text: "" }),
   link: el("md-outlined-button", { id: "btn-link" }),
   pages: {} as Record<string, HTMLElement>,
 };
 
-const runPage = new RunPage({ toggleRun, changeScreenSize });
-let readingArmy = false;
-const armyPage = new ArmyPage(async next => {
-  state.settings = await api.saveSettings({ ...state.settings, ...next });
+const writes = new SettingsQueue();
+const runPage = new RunPage({ toggleRun });
+let armyAction: "read" | "apply" | null = null;
+let armyStarting = false;
+let linking = false;
+let generation = 0;
+
+function save(next: SettingsPatch) {
+  return writes.enqueue(async () => {
+    const previous = state.settings.preferredDevice;
+    state.settings = await api.saveSettings(mergeSettings(state.settings, next));
+    if (next.themeMode) applyTheme(state.settings.themeMode);
+    if (previous !== state.settings.preferredDevice) armyPage.clearPhoneArmy();
+    if (!state.settings.frameIntervalMs) { generation++; clearFrame(); }
+    render();
+  });
+}
+
+async function operateArmy(action: "read" | "apply") {
+  if (armyAction || state.runAction || linking || sizeBusy || state.status.phase !== "ready") return;
+  try {
+    state.error = state.runError = "";
+    armyStarting = true;
+    armyAction = action;
+    generation++;
+    await writes.idle();
+    state.status = action === "read" ? await api.readArmy() : await api.applyArmy();
+    state.events.length = 0;
+  } catch (err) {
+    armyAction = null;
+    state.error = String(err);
+  }
+  armyStarting = false;
   render();
-}, async () => {
-  try { state.status = await api.applyArmy(); state.error = ""; }
-  catch (err) { state.error = String(err); }
-  render();
-}, async () => { state.status = await api.stop(); render(); }, async () => {
-  try { state.status = await api.readArmy(); readingArmy = true; state.error = ""; }
-  catch (err) { state.error = String(err); }
-  render();
-});
+}
+
+const armyPage = new ArmyPage(save, () => operateArmy("apply"), toggleRun, () => operateArmy("read"));
 const statsPage = new StatsPage();
-const settingsPage = new SettingsPage(persist);
+const settingsPage = new SettingsPage(persist, { refreshDevices, changeScreenSize });
+
+function clearFrame() {
+  state.frame = null;
+  state.frameError = "";
+  runPage.clearPreview();
+}
 
 function buildShell() {
   const app = el("div", { class: "shell" });
@@ -149,7 +182,11 @@ function buildShell() {
     const connected = state.status.phase === "ready" || state.status.phase === "running";
     void (connected ? disconnectNow() : connect());
   });
-  topbar.append(ui.title, el("span", { class: "grow" }), ui.meta, ui.chip, ui.link);
+  ui.dismiss.addEventListener("click", () => {
+    state.error = state.runError = "";
+    render();
+  });
+  topbar.append(ui.title, el("span", { class: "grow" }), ui.meta, ui.chip, ui.dismiss, ui.link);
 
   const main = el("div", { class: "main" });
   ui.pages.run = runPage.element;
@@ -165,9 +202,9 @@ function buildShell() {
   go(state.page);
 }
 
-async function persist(next: Partial<Settings>) {
+async function persist(next: SettingsPatch) {
   try {
-    state.settings = await api.saveSettings({ ...state.settings, ...next });
+    await save(next);
     state.error = "";
   } catch (err) { state.error = String(err); }
   render();
@@ -175,40 +212,49 @@ async function persist(next: Partial<Settings>) {
 
 async function refreshDevices() {
   state.devices = await api.devices();
+  await writes.idle();
   const preferred = state.settings.preferredDevice;
-  if (state.devices.length === 1 && preferred !== state.devices[0].address) {
-    state.settings = await api.saveSettings({ ...state.settings, preferredDevice: state.devices[0].address });
-  }
+  const address = selectAddress(state.devices, preferred);
+  if (!preferred && address) await save({ preferredDevice: address });
+  render();
 }
 
 async function connect() {
-  state.error = "";
-  state.runError = "";
+  if (linking || sizeBusy || armyStarting) return;
+  linking = true;
+  generation++;
+  state.error = state.runError = "";
   render();
   try {
     await refreshDevices();
-    if (state.devices.length > 1 && !state.devices.some(d => d.address === state.settings.preferredDevice)) {
-      throw new Error("请在设置中选择要连接的设备");
-    }
+    requireDevice(state.devices, state.settings.preferredDevice);
+    state.events.length = 0;
     state.status = await api.connect();
     state.nodes = await api.nodes();
   } catch (err) {
     state.error = String(err);
   } finally {
+    linking = false;
     render();
   }
 }
 
 async function disconnectNow() {
-  state.error = "";
-  state.frame = null;
-  runPage.clearPreview();
+  if (linking || armyStarting || state.status.phase === "running") return;
+  linking = true;
+  generation++;
+  state.error = state.runError = "";
+  render();
   try {
     state.status = await api.disconnect();
+    clearFrame();
+    armyPage.clearPhoneArmy();
   } catch (err) {
     state.error = String(err);
+  } finally {
+    linking = false;
+    render();
   }
-  render();
 }
 
 let sizeBusy = false;
@@ -235,22 +281,30 @@ function renderConnection() {
   const phase = state.status.phase;
   const connected = phase === "ready" || phase === "running";
   // Swap text in place: rebuilding the button on every 4 Hz render flickered.
-  setLabel(ui.link, "state", stateLabels[phase]);
+  setLabel(ui.link, "state", linking ? (connected ? "断开中…" : "连接中…") : stateLabels[phase]);
+  ui.link.classList.toggle("linked", connected && !linking);
+  ui.link.title = phase === "running" ? "停止当前任务后可断开设备" : "";
   setLabel(ui.link, "action", connected ? "断开连接" : "连接设备");
-  ui.link.toggleAttribute("disabled", phase === "connecting" || state.runAction !== null);
+  ui.link.toggleAttribute("disabled", linking || sizeBusy || phase === "running" || phase === "connecting" || state.runAction !== null);
 }
 
 async function toggleRun() {
-  if (state.runAction || sizeBusy) return;
+  if (state.runAction || sizeBusy || linking || armyStarting) return;
   const stopping = state.status.phase === "running";
-  if (!stopping && state.status.phase !== "ready") return;
+  if (!stopping && (state.status.phase !== "ready" || armyAction)) return;
   state.error = "";
   state.runError = "";
   state.runAction = stopping ? "stopping" : "starting";
-  if (!stopping) state.events.length = 0;
+  generation++;
+  if (!stopping) {
+    state.events.length = 0;
+    clearFrame();
+  }
   render();
   try {
+    if (!stopping) await writes.idle();
     state.status = stopping ? await api.stop() : await api.start();
+    if (stopping) armyAction = null;
   } catch (err) {
     state.runError = String(err);
   } finally {
@@ -267,33 +321,43 @@ function go(page: string) {
   const titles: Record<string, string> = { run: "挂机刷资源", stats: "战果", settings: "设置", army: "自定义配卡" };
   ui.title.textContent = titles[page];
   // The action row lives inside the run page, so switching pages hides it.
-  document.querySelector(".page")?.replaceChildren(ui.pages[page]);
+  const body = document.querySelector<HTMLElement>(".page")!;
+  body.id = "page-" + page;
+  body.replaceChildren(ui.pages[page]);
+  body.scrollTop = 0;
   render();
 }
 
 function render() {
   const phase = state.status.phase;
-  const problem = state.runError || (state.runAction === "starting" ? "" : state.status.taskError) || state.error || (phase === "error" ? state.status.detail : "");
-  ui.chip.textContent = problem;
+  const { taskError, connectionFailures, watchdogWarning, detail } = state.status;
+  const warning = connectionFailures ? `设备连接不稳定，正在复查（${connectionFailures}/3）` : watchdogWarning;
+  const problem = warning || state.runError || state.error || (state.runAction === "starting" ? "" : taskError)
+    || state.pollError || state.frameError || (phase === "error" ? detail : "");
+  ui.chip.textContent = problem || "";
+  ui.chip.title = problem || "";
+  ui.dismiss.hidden = !!warning || !(state.runError || state.error);
   ui.chip.classList.toggle("error", Boolean(problem));
-  const running = phase === "running";
-  ui.meta.textContent = running
+  const device = state.devices.find(d => d.address === state.settings.preferredDevice);
+  const connected = phase === "ready" || phase === "running";
+  const summary = phase === "running" && state.page !== "run"
     ? `${formatUptime(state.status.uptimeMs)} · ${runStage(state.status, state.events)}`
-    : phase === "error" || state.status.taskError
-      ? ""
-      : state.status.detail;
+    : connected ? device?.label || state.settings.preferredDevice : "";
+  const result = (phase === "ready" && detail !== device?.label && detail !== state.settings.preferredDevice) || phase === "idle" ? detail : "";
+  ui.meta.textContent = problem ? "" : result || summary || "";
+  if (ui.meta.title !== ui.meta.textContent) ui.meta.title = ui.meta.textContent;
 
   renderConnection();
 
   if (probing) probeLayout();
   if (state.page === "run") {
-    runPage.render({ ...state, sizeBusy });
+    runPage.render({ ...state, sizeBusy: sizeBusy || linking || armyStarting });
   } else if (state.page === "army") {
     armyPage.render(state);
   } else if (state.page === "stats") {
     statsPage.render(state);
   } else {
-    settingsPage.render({ ...state, mode: api.mode, running: phase === "running" });
+    settingsPage.render({ ...state, sizeBusy, linking, mode: api.mode, running: phase === "running" });
   }
 }
 
@@ -301,41 +365,71 @@ let lastFrameAt = 0;
 let frameInFlight = false;
 let tickInFlight = false;
 
+async function requestFrame() {
+  if (frameInFlight || !state.settings.frameIntervalMs || Date.now() - lastFrameAt < state.settings.frameIntervalMs) return;
+  const current = generation;
+  frameInFlight = true;
+  lastFrameAt = Date.now();
+  try {
+    const frame = await api.frame();
+    if (current !== generation || !state.settings.frameIntervalMs) return;
+    if (frame) {
+      state.frame = { ...frame, receivedAt: Date.now() };
+      state.frameError = "";
+    }
+  } catch (err) {
+    if (current === generation) state.frameError = String(err);
+  } finally { frameInFlight = false; }
+}
+
 async function tick() {
-  if (tickInFlight) return;
+  if (tickInFlight || linking || armyStarting || state.runAction) return;
+  const current = generation;
   tickInFlight = true;
   try {
-    state.status = await api.status();
-    if (state.status.phase === "idle" || state.status.phase === "connecting") state.frame = null;
+    const status = await api.status();
+    if (current !== generation) return;
+    if (status.phase === "idle" || status.phase === "connecting" || status.phase === "error") {
+      if (state.status.phase !== status.phase) {
+        if (status.phase === "idle" && state.status.phase !== "connecting") {
+          state.devices = state.devices.filter(d => d.address !== state.settings.preferredDevice);
+        }
+        generation++;
+        clearFrame();
+        armyPage.clearPhoneArmy();
+        armyAction = null;
+      }
+      state.status = status;
+      state.pollError = "";
+      return;
+    }
+    state.status = status;
     const incoming = await api.events();
+    if (current !== generation) return;
     if (incoming.length) {
       state.events.push(...incoming);
       if (state.events.length > 400) state.events.splice(0, state.events.length - 400);
     }
-    if (readingArmy && state.status.phase !== "running") {
-      readingArmy = false;
-      if (state.status.detail === "已读取手机卡组") state.settings = await api.readArmyResult();
-    }
-    const interval = state.settings.frameIntervalMs;
-    // One capture at a time: a slow screenshot must not queue up behind itself.
-    if (interval > 0 && !frameInFlight && Date.now() - lastFrameAt > interval) {
-      frameInFlight = true;
-      lastFrameAt = Date.now();
-      try {
-        const frame = await api.frame();
-        // A dropped poll keeps the last picture instead of blanking the stage.
-        if (state.status.phase !== "idle" && state.status.phase !== "connecting" && frame) state.frame = frame;
-      } finally {
-        frameInFlight = false;
+    if (armyAction && status.phase === "ready") {
+      const action = armyAction;
+      armyAction = null;
+      if (action === "read" && status.detail === "已读取手机卡组") {
+        await writes.enqueue(async () => {
+          state.settings = await api.readArmyResult();
+          armyPage.recordPhoneArmy(state.settings.army, state.settings.preferredDevice);
+        }).catch(err => { state.error = String(err); });
+      } else if (action === "apply" && status.detail.startsWith("配卡完成")) {
+        armyPage.recordPhoneArmy(state.settings.army, state.settings.preferredDevice);
       }
     }
-    state.error = "";
+    if (current === generation && (state.page === "run" || state.page === "army")) void requestFrame();
+    state.pollError = "";
   } catch (err) {
-    state.error = String(err);
+    state.pollError = String(err);
   } finally {
     tickInFlight = false;
+    render();
   }
-  render();
 }
 
 /** Dev-only URL overrides so a headless screenshot run can target one page and
@@ -365,7 +459,7 @@ async function boot() {
   buildShell();
   window.addEventListener("pagehide", () => runPage.dispose(), { once: true });
   state.paths = await api.paths();
-  await refreshDevices();
+  await refreshDevices().catch(err => { state.error = String(err); });
   state.nodes = await api.nodes();
   state.cards = await api.armyCards();
   render();

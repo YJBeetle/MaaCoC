@@ -14,6 +14,10 @@ interface RunPageState {
   runAction: "starting" | "stopping" | null;
 }
 
+const names = ["金币", "圣水", "黑油"];
+const format = new Intl.NumberFormat("zh-CN");
+const change = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 0, signDisplay: "exceptZero" });
+
 export class RunPage {
   private readonly battle = new BattlePanel();
   private state: RunPageState | null = null;
@@ -25,6 +29,9 @@ export class RunPage {
   private readonly fab = el("md-filled-button", { id: "fab" });
   private readonly actionLabel = el("span", { text: "开始刷资源" });
   private readonly overview = el("div", { class: "run-overview" });
+  private readonly battles = el("span");
+  private readonly income = el("div", { class: "run-income" });
+  private incomeKey = "";
   private readonly stageLabel = el("strong");
   private readonly duration = el("span", { class: "run-duration" });
   private readonly strategy = el("span", { class: "run-strategy" });
@@ -34,29 +41,19 @@ export class RunPage {
   private lastEvent: NodeEvent | undefined;
   private lastShowMisses = false;
   private resourceKey = "";
-  private readonly secondary = el("div", { class: "secondary" });
-  private readonly sizeSet = el("md-text-button", {
-    id: "btn-size-set",
-    title: "把设备锁成 1080×1920，横屏画面才正好缩到 1280×720 匹配空间",
-  });
-  private readonly sizeReset = el("md-text-button", { id: "btn-size-reset", title: "还回设备自己的分辨率" });
+  private readonly resolution = el("span", { class: "run-resolution", id: "panel-size" });
   private readonly actions = el("div", { class: "actions", id: "actions" });
   readonly element: HTMLElement;
 
-  constructor(actions: { toggleRun: () => Promise<void>; changeScreenSize: (reset: boolean) => Promise<void> }) {
+  constructor(actions: { toggleRun: () => Promise<void> }) {
     this.fab.append(el("md-icon", { slot: "icon", text: "play_arrow" }), this.actionLabel);
     this.fab.addEventListener("click", () => void actions.toggleRun());
-    this.sizeSet.appendChild(el("span", { text: "设为 1080×1920" }));
-    this.sizeReset.appendChild(el("span", { text: "恢复默认" }));
-    this.sizeSet.addEventListener("click", () => void actions.changeScreenSize(false));
-    this.sizeReset.addEventListener("click", () => void actions.changeScreenSize(true));
-    const deviceSetup = el("details", { class: "device-setup" });
-    deviceSetup.append(el("summary", { text: "画面设置" }), this.secondary);
-    this.secondary.append(this.sizeSet, this.sizeReset);
-    this.actions.append(this.fab, deviceSetup);
+    const policy = el("div", { class: "run-plan" });
+    policy.append(this.strategy, this.policy);
+    this.actions.append(this.fab, policy, this.resolution);
     const overviewTop = el("div", { class: "run-overview-heading" });
-    overviewTop.append(el("span", { text: "运行状态" }), this.duration);
-    this.overview.append(overviewTop, this.stageLabel, this.strategy, this.policy);
+    overviewTop.append(this.battles, this.duration);
+    this.overview.append(this.stageLabel, overviewTop);
     this.logs.addEventListener("toggle", () => { this.lastEvent = undefined; if (this.state) this.renderTimeline(this.state); });
 
     this.element = this.build();
@@ -82,17 +79,26 @@ export class RunPage {
 
     this.fab.toggleAttribute("disabled", !connected || pending || state.sizeBusy);
     this.fab.setAttribute("aria-busy", String(pending));
-    this.actionLabel.textContent = pending ? pendingLabel : running ? "停止刷资源" : "开始刷资源";
+    const army = state.status.taskKind === "readArmy" || state.status.taskKind === "applyArmy";
+    this.actionLabel.textContent = pending ? pendingLabel : running ? (army ? "停止配卡流程" : "停止刷资源") : "开始刷资源";
     const icon = this.fab.querySelector("md-icon");
     if (icon) icon.textContent = pending ? "hourglass_top" : running ? "stop" : "play_arrow";
 
-    for (const button of [this.sizeSet, this.sizeReset]) button.toggleAttribute("disabled", !connected || running || pending || state.sizeBusy);
-    this.stageLabel.textContent = pending ? pendingLabel : runStage(state.status, state.events);
-    this.duration.textContent = formatUptime(state.status.uptimeMs);
+    const metrics = state.status.metrics;
+    const stage = state.status.connectionFailures ? "正在复查连接" : runStage(state.status, state.events);
+    this.stageLabel.textContent = pending ? pendingLabel : stage;
+    this.duration.textContent = formatUptime(running ? state.status.uptimeMs : metrics?.elapsedMs ?? 0);
+    this.battles.textContent = running && army ? "配卡用时" : `已完成 ${metrics?.battles ?? state.status.battles} 局`;
     this.strategy.textContent = strategyLabel(state.settings);
-    this.policy.textContent = `${state.settings.stopWhenFull ? "三项全满后停止" : "满仓停止未开启"} · ${state.settings.lootFilter.enabled ? "收益筛选已开启" : "不筛选收益"}`;
+    const { stopWhenFull, lootFilter } = state.settings;
+    const filter = !lootFilter.enabled ? "不筛选收益" : stopWhenFull && lootFilter.adaptToStorage ? "按余量筛选" : "收益筛选已开启";
+    this.policy.textContent = `${stopWhenFull ? "三项全满后停止" : "满仓停止未开启"} · ${filter}`;
     this.overview.classList.toggle("is-running", running);
+    this.resolution.textContent = state.frame && state.settings.frameIntervalMs
+      ? `${state.frame.width}×${state.frame.height}` : "";
+    this.resolution.title = state.status.panel;
 
+    if (!connected || state.runAction === "starting") this.battle.clear();
     this.preview.render(state);
     this.renderBattle();
     this.renderTimeline(state);
@@ -102,13 +108,13 @@ export class RunPage {
     if (loot && this.lootKey !== lootKey) {
       this.lootKey = lootKey;
       const amounts = el("dl", { class: "loot-amounts" });
-      ["金币", "圣水", "黑油"].forEach((name, i) => {
+      names.forEach((name, i) => {
         const group = el("div");
         group.append(el("dt", { text: name }), el("dd", { text: loot.amounts?.[i].toLocaleString("zh-CN") ?? "—" }));
         amounts.append(group);
       });
       const decision = {
-        attack: "条件满足，准备开战",
+        attack: "符合收益条件",
         skip: `条件未满足，跳过对手（连续 ${loot.skips}/${loot.maxSkips}）`,
         retry: "战利品暂未读清，正在重试",
         unreadable: `战利品未读清，跳过对手（连续 ${loot.skips}/${loot.maxSkips}）`,
@@ -121,6 +127,16 @@ export class RunPage {
       );
     }
     this.renderResources(state);
+    const incomeKey = JSON.stringify(metrics?.resources ?? []);
+    if (this.incomeKey !== incomeKey) {
+      this.incomeKey = incomeKey;
+      this.income.replaceChildren(el("span", { text: "资源" }), el("span", { text: "仓库净增" }), el("span", { text: "每小时" }));
+      names.forEach((name, index) => {
+        const resource = metrics?.resources[index];
+        const amount = (n?: number | null) => el("span", { text: n == null ? "—" : change.format(n) });
+        this.income.append(el("span", { text: name }), amount(resource?.net), amount(resource?.perHour));
+      });
+    }
   }
 
   private build(): HTMLElement {
@@ -128,17 +144,17 @@ export class RunPage {
     const left = el("div", { class: "run-left" });
     const card = el("div", { class: "card bordered grow preview-card" });
     card.appendChild(this.preview.element);
-    left.append(card, this.actions);
+    left.append(card, this.battle.element, this.actions);
 
     const logHeading = el("summary");
     logHeading.append(el("span", { text: "详细日志" }), this.logCount, el("md-icon", { text: "expand_more" }));
     this.logs.append(logHeading, this.timeline);
 
-    const right = el("div", { class: "run-right" });
-    const summary = el("div", { class: "card bordered status-card" });
-    summary.append(this.overview, this.loot, el("div", { class: "card-title", text: "仓库 · 最近读取" }), this.resources, this.battle.element);
-    right.append(summary, this.logs);
-    grid.append(left, right);
+    const right = el("div", { class: "run-right card bordered" });
+    const summary = el("div", { class: "status-card" });
+    summary.append(this.resources, this.loot, this.income);
+    right.append(this.overview, summary);
+    grid.append(left, right, this.logs);
     return grid;
   }
 
@@ -146,37 +162,37 @@ export class RunPage {
     const key = JSON.stringify(state.status.resources);
     if (key === this.resourceKey) return;
     this.resourceKey = key;
-    const format = new Intl.NumberFormat("zh-CN");
-    const rows = ["金币", "圣水", "黑油"].map((name, index) => {
+    const rows = names.map((name, index) => {
       const reading = state.status.resources?.[index];
       const row = el("div", { class: "resource-row" });
       const hasValue = reading?.current != null;
       const nameNode = el("span", { class: "resource-name", text: name });
-      row.append(nameNode, el("strong", { text: hasValue ? format.format(reading!.current!) : "未读取" }));
+      row.append(nameNode, el("strong", { text: hasValue ? format.format(reading!.current!) : "—" }));
       const capacity = reading?.capacity;
       const percent = hasValue && capacity != null && capacity > 0 ? Math.min(100, reading!.current! / capacity * 100) : null;
+      row.append(el("span", { class: "resource-percent", text: percent === null ? "" : `${Math.floor(percent * 10) / 10}%` }));
       if (percent !== null) {
         const meter = el("div", { class: "resource-meter", role: "progressbar", "aria-label": `${name}最近读数占容量比例`, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(percent) });
         const fill = el("span"); fill.style.width = `${percent}%`;
         meter.append(fill); row.append(meter);
       }
       const meta = el("div", { class: "resource-meta" });
+      const time = reading?.readAt == null ? "尚无读数" : new Date(reading.readAt * 1000).toLocaleTimeString("zh-CN", { hour12: false });
       meta.append(el("span", { text: capacity == null ? "容量未读取" : `容量 ${format.format(capacity)}` }),
-        el("span", { text: percent === null ? "—" : `${Math.floor(percent * 10) / 10}%` }));
-      const time = reading?.readAt == null ? "尚无成功读数" : `读取于 ${new Date(reading.readAt * 1000).toLocaleTimeString("zh-CN", { hour12: false })}`;
+        el("span", { class: "resource-time", text: reading ? time : "等待仓库检查", title: "最近成功读取数量的时间" }));
       const failures = [];
       if (reading?.currentFailed) failures.push(hasValue ? "数量读取失败，保留旧值" : "数量读取失败");
       if (reading?.capacityFailed) failures.push(capacity == null ? "容量读取失败" : "容量读取失败，保留旧值");
-      row.append(meta, el("span", { class: "resource-time", text: reading ? time : "等待仓库检查" }));
+      row.append(meta);
       if (failures.length) row.append(el("span", { class: "resource-warning", text: failures.join("；") }));
       row.classList.toggle("read-failed", !!(reading?.currentFailed || reading?.capacityFailed));
       return row;
     });
-    this.resources.replaceChildren(...rows);
+    this.resources.replaceChildren(el("div", { class: "run-section-title", text: "仓库资源" }), ...rows);
   }
 
   private renderBattle() {
-    if (this.state) this.battle.render(this.state, () => this.preview.drawCardBar(this.battle.canvas));
+    if (this.state) this.battle.render(this.state, this.preview.frameTime, () => this.preview.drawCardBar(this.battle.canvas));
   }
 
   private renderTimeline(state: RunPageState) {

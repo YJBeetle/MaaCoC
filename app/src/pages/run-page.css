@@ -1,73 +1,86 @@
-.run-grid { width: 100%; max-width: 1600px; margin-inline: auto; flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; }
-.run-left { min-height: 0; display: flex; flex-direction: column; gap: 16px; }
-.card.preview-card { display: flex; flex: 1; min-height: 240px; }
-.run-right { min-height: 0; display: flex; flex-direction: column; gap: 14px; overflow-y: auto; scrollbar-width: thin; }
-.status-card { flex: none; }
-.status-card > .battle-panel { border: 0; border-top: 1px solid var(--md-sys-color-outline-variant); border-radius: 0; background: transparent; }
-.run-overview { display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; border-bottom: 1px solid var(--md-sys-color-outline-variant); }
-.run-overview-heading { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
-.run-duration { font-variant-numeric: tabular-nums; }
-.run-overview > strong { font-size: 20px; font-weight: 500; }
+/* Keep the preview, current phase and controls in view. Only the resource
+   history and the optional node log scroll, independently of each other. */
+.run-grid {
+  --run-muted: var(--md-sys-color-on-surface-variant);
+  --run-line: var(--md-sys-color-outline-variant);
+  --run-gap: clamp(10px, 1.8vh, 18px);
+  --run-inset: clamp(12px, 1.55vw, 22px);
+  width: 100%; max-width: 1600px; margin-inline: auto; flex: 1; min-height: 0;
+  display: grid; gap: var(--run-gap) clamp(12px, 1.6vw, 24px);
+  grid-template-columns: minmax(0, 1fr) clamp(282px, 30vw, 390px);
+  grid-template-rows: minmax(0, 1fr) auto;
+  font-variant-numeric: tabular-nums;
+}
+.run-left, .run-grid .run-right { min-height: 0; display: flex; flex-direction: column; }
+.run-left { gap: var(--run-gap); }
+.run-grid .preview-card { display: flex; flex: 1; min-height: 0; }
+.run-grid .stage .res, .run-grid .stage .portrait-note { color: white; background: #100b08b8; }
+.run-grid .stage .res { top: auto; right: auto; bottom: 10px; font-family: inherit; }
+.run-resolution { margin-left: auto; font-size: 12px; color: var(--run-muted); }
+.run-grid .battle-panel { padding: 10px 14px; }
+.run-grid .battle-panel canvas { height: clamp(42px, 10vh, 120px); object-fit: contain; }
+.run-grid .battle-empty { height: clamp(42px, 10vh, 120px); display: grid; place-items: center; }
+.run-grid .battle-empty[hidden] { display: none; }
+.run-grid .actions { display: flex; flex: none; align-items: center; gap: 18px; }
+.run-grid .actions > md-filled-button { --md-filled-button-container-height: 46px; min-width: 146px; }
+.run-plan { display: grid; gap: 4px; }
+.run-strategy { font-size: 13px; }
+.run-policy { color: var(--run-muted); font-size: 12px; }
+.run-overview {
+  flex: none; display: flex; justify-content: space-between; align-items: center; gap: 8px;
+  padding: var(--run-gap) var(--run-inset); border-bottom: 1px solid var(--run-line);
+  background: var(--md-sys-color-surface-container-high);
+}
+.run-overview-heading { text-align: right; display: grid; gap: 3px; color: var(--run-muted); font-size: 12px; white-space: nowrap; }
+.run-duration { color: var(--md-sys-color-on-surface); font-size: 15px; }
+.run-overview > strong { font-size: clamp(17px, 1.7vw, 22px); font-weight: 500; }
 .run-overview.is-running > strong { color: var(--md-sys-color-primary); }
-.run-strategy { font-size: 12px; }
-.run-policy { font-size: 11px; color: var(--md-sys-color-on-surface-variant); }
-.resource-readings { padding: 4px 18px 10px; }
-.resource-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 5px 12px; padding-block: 10px; }
-.resource-row + .resource-row { border-top: 1px solid var(--md-sys-color-outline-variant); }
+.run-grid .status-card { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.resource-readings, .opponent-loot, .run-income { padding: var(--run-gap) var(--run-inset); }
+.run-section-title, .loot-heading { color: var(--run-muted); font-size: 13px; }
+.resource-row {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: baseline; gap: 5px 10px;
+  padding-top: var(--run-gap);
+}
 .resource-name { font-size: 13px; }
-.resource-row strong { font-variant-numeric: tabular-nums; font-size: 18px; font-weight: 500; }
+.resource-row strong { text-align: right; font-size: 17px; font-weight: 500; }
+.resource-percent { text-align: right; min-width: 4.5ch; color: var(--run-muted); font-size: 12px; }
+.resource-percent:empty { display: none; }
 .resource-meter { grid-column: 1 / -1; height: 4px; border-radius: 8px; overflow: hidden; background: var(--md-sys-color-surface-container-highest); }
 .resource-meter > span { display: block; height: 100%; border-radius: inherit; background: var(--md-sys-color-primary); }
-.resource-meta { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--md-sys-color-on-surface-variant); }
-.resource-time, .resource-warning { grid-column: 1 / -1; font-size: 11px; line-height: 1.5; color: var(--md-sys-color-on-surface-variant); }
-.resource-warning { color: var(--md-sys-color-error); }
-.read-failed .resource-meter, .read-failed strong { opacity: .55; }
-.run-grid .card.timeline-card { flex: none; min-height: 0; border: 1px solid var(--md-sys-color-outline-variant); }
-.timeline-card > summary { display: flex; align-items: center; gap: 8px; padding: 14px 18px; cursor: pointer; list-style: none; font-size: 13px; }
+.resource-row:nth-child(3) .resource-meter > span { background: var(--md-sys-color-tertiary); }
+.resource-row:nth-child(4) .resource-meter > span { background: var(--md-sys-color-secondary); }
+.resource-meta { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--run-muted); }
+.resource-warning { grid-column: 1 / -1; font-size: 12px; color: var(--md-sys-color-error); }
+.read-failed .resource-meter, .read-failed strong { opacity: .7; }
+.opponent-loot, .run-income { border-top: 1px solid var(--run-line); }
+.loot-amounts { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; margin: 8px 0; }
+.loot-amounts dt, .loot-decision { color: var(--run-muted); font-size: 12px; }
+.loot-amounts dd { margin: 2px 0 0; font-size: clamp(13px, 1.25vw, 16px); font-weight: 500; }
+.run-income {
+  display: grid; grid-template-columns: auto 1fr 1fr; text-align: right; gap: 6px;
+  font-size: 13px; overflow-wrap: anywhere;
+}
+.run-income > :nth-child(3n+1) { text-align: left; }
+.run-income > :nth-child(-n+3) { color: var(--run-muted); font-size: 12px; }
+.run-grid .timeline-card { grid-column: 1 / -1; border: 1px solid var(--run-line); }
+.timeline-card > summary { display: flex; align-items: center; gap: 8px; padding: 11px var(--run-inset); cursor: pointer; list-style: none; font-size: 13px; }
 .timeline-card > summary::-webkit-details-marker { display: none; }
-.timeline-card > summary md-icon { --md-icon-size: 18px; color: var(--md-sys-color-on-surface-variant); }
+.timeline-card > summary md-icon { --md-icon-size: 18px; color: var(--run-muted); }
 .timeline-card[open] > summary md-icon { transform: rotate(180deg); }
-.log-count { margin-left: auto; color: var(--md-sys-color-on-surface-variant); font-size: 11px; }
-.timeline-card .timeline { height: 220px; border-top: 1px solid var(--md-sys-color-outline-variant); }
-.tl-row { grid-template-columns: 36px 7px minmax(0, 1fr) auto; gap: 7px; padding: 8px 12px; font-size: 11px; }
-.tl-row > :nth-child(3) { overflow-wrap: anywhere; }
-.tl-row .v, .tl-row .t { font-size: 10px; }
-.actions { display: flex; flex: none; align-items: start; justify-content: space-between; gap: 12px; }
-.actions > md-filled-button { --md-filled-button-container-height: 48px; min-width: 156px; }
-.device-setup { font-size: 12px; color: var(--md-sys-color-on-surface-variant); text-align: right; }
-.device-setup > summary { cursor: pointer; padding: 16px 4px; }
-.secondary { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
-.secondary md-text-button { --md-text-button-label-text-color: var(--md-sys-color-on-surface-variant); }
-.timeline-card > summary:focus-visible, .device-setup > summary:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: -3px; }
-@media (max-width: 1050px) {
-  .run-grid { flex: none; grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .card.preview-card { flex: none; height: auto; aspect-ratio: 16 / 9; }
-  .run-right { overflow: visible; }
-  .resource-readings { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
-  .resource-row + .resource-row { border-top: 0; }
-  .resource-row strong { font-size: 16px; }
-  .status-card > .battle-panel canvas { max-width: 680px; }
+.log-count { margin-left: auto; color: var(--run-muted); font-size: 12px; }
+.timeline-card .timeline { height: min(23vh, 220px); border-top: 1px solid var(--run-line); user-select: text; }
+.timeline-card .tl-row { grid-template-columns: 58px 7px minmax(0, 1fr) auto; font-size: 12px; }
+.timeline-card .tl-row > :nth-child(3) { overflow-wrap: anywhere; }
+.timeline-card > summary:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: -3px; }
+@media (max-height: 680px) {
+  .run-grid { --run-gap: 8px; }
+  .run-grid .battle-panel { padding: 7px 12px; }
+  .run-grid .battle-heading { margin-bottom: 4px; }
+  .run-grid .battle-panel canvas, .run-grid .battle-empty { height: 46px; }
+  .resource-row { gap: 3px 8px; padding-top: 6px; }
+  .loot-amounts { margin-block: 5px; }
+  .run-income { row-gap: 4px; }
+  .run-grid .actions > md-filled-button { --md-filled-button-container-height: 40px; }
+  .timeline-card > summary { padding-block: 8px; }
 }
-
-.opponent-loot {
-  padding: 12px 18px;
-  border-bottom: 1px solid var(--md-sys-color-outline-variant);
-}
-.loot-heading, .loot-amounts dt {
-  color: var(--md-sys-color-on-surface-variant);
-  font-size: 13px;
-}
-.loot-amounts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10ch), 1fr));
-  gap: 8px;
-  margin: 10px 0;
-}
-.loot-amounts dd {
-  margin: 2px 0 0;
-  font-size: 16px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.loot-decision { font-size: 13px; }
