@@ -6,6 +6,7 @@ on:
   pull_request:
 
 env:
+  PYTHONUTF8: "1"
   CARGO_NET_RETRY: "4"
   npm_config_fetch_retries: "4"
   MAA_VERSION: v5.14.0-beta.1
