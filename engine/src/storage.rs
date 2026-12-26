@@ -311,7 +311,9 @@ pub(crate) fn register(resource: &Resource) -> crate::Result<CapacityCache> {
 
 pub fn pipeline_override(enabled: bool) -> Value {
     if enabled {
-        json!({"AttackStart":{"action":"DoNothing","next":"StorageQuickGate"}})
+        // Awards can replace the village after the initial AttackStart match.
+        // Wait before the second frame so AttackStart.on_error can handle them.
+        json!({"AttackStart":{"action":"DoNothing","post_delay":1000,"next":"StorageQuickGate"}})
     } else {
         json!({})
     }
@@ -481,6 +483,18 @@ mod tests {
         cache.0.lock().unwrap()[2] = Some(500_000);
         cache.reset();
         assert_eq!(*cache.0.lock().unwrap(), [None; 3]);
+    }
+
+    #[test]
+    fn recheck_village_after_the_settling_delay() {
+        let pipeline: Value = serde_json::from_str(include_str!("../../assets/pipeline/storage.json")).unwrap();
+        let entry = &pipeline_override(true)["AttackStart"];
+        assert_eq!(entry["post_delay"], 1000);
+        let gate = &pipeline[entry["next"].as_str().unwrap()];
+        assert_eq!(gate["pre_delay"], 0);
+        assert_eq!(gate["recognition"], "TemplateMatch");
+        assert_eq!(gate["template"], "AttackStart");
+        assert!(pipeline_override(false).get("AttackStart").is_none());
     }
 
     #[test]

@@ -254,7 +254,12 @@
         "post_delay": 0
     },
     "StorageQuickGate": {
-        "pre_delay": 1000,
+        "recognition": "TemplateMatch",
+        "template": "AttackStart",
+        "green_mask": true,
+        "roi": [33,543,178,176],
+        "threshold": 0.85,
+        "pre_delay": 0,
         "post_delay": 0,
         "next": [
             "StorageCapacityMissing",
