@@ -54,6 +54,50 @@ pub struct DeviceProbe {
 }
 
 impl DeviceProbe {
+    // A stopped tasker may reject shell jobs. Only use the original ADB
+    // transport, with a single deadline for the reset and its verification.
+    fn restore_size(&self) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let query = || -> Result<ScreenSize> {
+            let out = adb_output(&self.adb_path, &["-s", &self.address, "shell", "wm", "size"], deadline)
+                .ok_or("ADB 查询分辨率失败")?;
+            ScreenSize::parse(&String::from_utf8_lossy(&out))
+        };
+        let mut error = String::new();
+        for _ in 0..2 {
+            match query() {
+                Ok(size) if size.override_size.is_none() => return Ok(()),
+                Ok(size) if size.current() != crate::DEVICE_MATCH_SIZE => {
+                    return Err(format!("设备已切换为其他分辨率 {}，保留当前设置", size.current()).into());
+                }
+                Ok(_) => {
+                    let reset = adb_output(
+                        &self.adb_path,
+                        &["-s", &self.address, "shell", "wm", "size", "reset"],
+                        deadline,
+                    );
+                    match query() {
+                        Ok(size) if size.override_size.is_none() => return Ok(()),
+                        Ok(size) => {
+                            error = format!(
+                                "ADB 重置{}，读回仍为 {}",
+                                if reset.is_some() { "未生效" } else { "失败" },
+                                size.current()
+                            )
+                        }
+                        Err(err) => error = format!("ADB 重置后读回失败: {err}"),
+                    }
+                }
+                Err(err) => error = err.to_string(),
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(150));
+        }
+        Err(error.into())
+    }
+
     pub fn online(&self, timeout: Duration) -> bool {
         adb_online(&self.adb_path, &self.address, timeout)
     }
@@ -633,7 +677,15 @@ impl Runner {
     }
 
     fn reset_farming_screen(&mut self) -> Result<()> {
-        self.change_screen_size(true)?;
+        if self.running() {
+            return Err("任务仍在进行，暂不能恢复分辨率".into());
+        }
+        if let Some(probe) = self.device_probe() {
+            self.screen_geometry_stale = true;
+            probe.restore_size()?;
+        } else {
+            self.change_screen_size(true)?;
+        }
         self.farming_screen = false;
         Ok(())
     }
@@ -767,6 +819,39 @@ mod tests {
         assert!(select_device(devices.clone(), Some("phon"), true).is_err());
         assert!(select_device(devices, None, true).is_err());
         assert!(select_device(vec![device("a", "phone"), device("b", "phone")], Some("phone"), true).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reset_uses_original_serial_and_verifies_override_disappears() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("maacoc-reset-{}", std::process::id()));
+        let probe = super::DeviceProbe {
+            adb_path: path.clone(),
+            address: "test".into(),
+        };
+        for (mode, expected) in [("retry", true), ("stuck", false), ("offline", false)] {
+            std::fs::write(&path, format!(r#"#!/bin/sh
+[ "{mode}" = offline ] && exit 1
+case "$*" in
+"-s test shell wm size reset") echo reset >> "$0.calls";;
+"-s test shell wm size")
+echo "Physical size: 1440x3200"
+if [ "{mode}" = stuck ] || [ ! -f "$0.calls" ] || [ "$(wc -l < "$0.calls")" -lt 2 ]; then echo "Override size: 1080x1920"; fi;;
+*) exit 1;;
+esac
+"#)).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(probe.restore_size().is_ok(), expected);
+            if mode != "offline" {
+                assert_eq!(
+                    std::fs::read_to_string(path.with_extension("calls")).unwrap(),
+                    "reset\nreset\n"
+                );
+                std::fs::remove_file(path.with_extension("calls")).unwrap();
+            }
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[cfg(unix)]
