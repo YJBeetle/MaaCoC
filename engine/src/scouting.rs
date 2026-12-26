@@ -94,6 +94,48 @@ fn analyze_bgr(frame: &[u8]) -> Option<ScoutAdvice> {
             }
         }
     }
+    // A nearly empty, blue-capped tank has a small pink crescent above
+    // a gold rim, unlike the wide oval on the full tank. Require the cap,
+    // rim and foot together; a pink patch alone is often a collector.
+    for y in (100..546).step_by(2) {
+        for x in (158..1122).step_by(2) {
+            if (x < 260 && y < 205)
+                || (x > 940 && y < 190)
+                || (x > 995 && y > 430)
+                || !pink(x, y)
+                || !pink(x - 2, y)
+                || !pink(x + 2, y)
+                || centers
+                    .iter()
+                    .any(|[a, b]| a.abs_diff(x as i32) < 32 && b.abs_diff(y as i32) < 32)
+            {
+                continue;
+            }
+            let gold = |u, v| {
+                let (b, g, r) = pixel(u, v);
+                r > 155 && g > 100 && r > g && b < 135
+            };
+            let blue = |u, v| {
+                let (b, g, r) = pixel(u, v);
+                b > 125 && b > g && b.saturating_sub(r) > 40
+            };
+            let band = |row: usize, test: &dyn Fn(usize, usize) -> bool| {
+                (row..row + 5)
+                    .map(|v| (x - 4..=x + 4).filter(|&u| test(u, v)).count())
+                    .sum::<usize>()
+            };
+            if band(y + 2, &gold) < 12 || band(y - 23, &blue) < 14 || band(y + 8, &blue) < 10 {
+                continue;
+            }
+            let rim = |u: usize| (y - 14..y - 4).any(|v| (u..u + 6).any(|col| gold(col, v)));
+            if rim(x - 23) && rim(x + 17) {
+                centers.push([x as i32, y as i32 - 12]);
+                if centers.len() > 4 {
+                    return None;
+                }
+            }
+        }
+    }
     let left = centers.iter().filter(|p| p[0] < 590).count();
     let right = centers.iter().filter(|p| p[0] > 690).count();
     let side = if left >= right + 2 {
@@ -127,6 +169,24 @@ mod tests {
         assert_eq!(advice.targets.len(), 4, "{advice:?}");
         for ([x, y], [a, b]) in advice.targets.into_iter().zip(expected) {
             assert!(x.abs_diff(a) <= 3 && y.abs_diff(b) <= 3, "{x},{y}");
+        }
+    }
+
+    #[test]
+    fn low_fill_tanks_on_right_require_visible_bases() {
+        let advice = analyze_preparation(&load("0002-FindUnit.png")).unwrap();
+        assert_eq!(advice.side, Side::Right);
+        assert_eq!(advice.targets.len(), 3);
+        for ([x, y], [a, b]) in advice.targets.into_iter().zip([[720, 223], [776, 265], [806, 408]]) {
+            assert!(x.abs_diff(a) <= 5 && y.abs_diff(b) <= 5);
+        }
+        for frame in [
+            "0006-FindUnit-SuperDragon.png",
+            "0020-EventUnits.png",
+            "0029-BattleOpening.png",
+            "0031-BattleOpeningEn.png",
+        ] {
+            assert_eq!(analyze_preparation(&load(frame)), None, "{frame}");
         }
     }
 
