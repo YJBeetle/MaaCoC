@@ -1,6 +1,6 @@
 import unittest
 
-from replay import evaluate, mirrored, nearest_mean, presets, score
+from replay import compare, evaluate, mirrored, nearest_mean, presets, score
 
 
 class ReplayTests(unittest.TestCase):
@@ -20,3 +20,11 @@ class ReplayTests(unittest.TestCase):
         for targets in ([], [(80, 690)], [(1280, 110)]):
             with self.assertRaises(ValueError):
                 score(targets, presets())
+
+    def test_observed_points_cannot_reuse_a_label(self):
+        row = {"stage": "preparation", "direction": {"side": "left", "targets": [[101, 100], [102, 100], [200, 200]]}}
+        result = compare(row, [[100, 100], [240, 230]])
+        self.assertEqual((result["matched"], result["unmatched"]), (1, 2))
+        self.assertIsNone(compare({"stage": "preparation"}, [])["direction"])
+        with self.assertRaises(ValueError):
+            compare({"stage": "other", "file": "bad.png"}, [])

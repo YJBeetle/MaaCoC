@@ -2,12 +2,13 @@
 use maa_framework::buffer::MaaImageBuffer;
 use std::path::Path;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize)]
 pub struct Match {
     pub id: String,
     pub name: String,
     pub x: usize,
     pub score: f64,
+    #[serde(skip)]
     pub icon: Vec<u8>,
     pub count: Option<u32>,
 }

@@ -37,6 +37,7 @@ fn usage() {
   run [--minutes N] [--entry E] [--strategy spells-first|units-first|left-spread|air-probe] [--keep-farming] [--tactics 配置.json] [--loot 配置.json]
                                  跑自动战斗循环并打印节点时间轴
   reco <节点> <帧.png> [阈值]     在一张静态帧上试跑该节点的识别
+  replay <帧.png或录制目录>      离线逐帧输出战斗识别与策略建议（JSONL）
   regress [语料目录]              对已录制的帧重跑识别，检查资产退化
   patch <节点> <字段> <JSON> [--write]
                                  定点改写 pipeline；默认只打印 diff，加 --write 才落盘"
@@ -68,6 +69,7 @@ fn run() -> Result<(), Error> {
         Some("army-read") => read_army(assets, preferred.as_deref()),
         Some("army") => configure_army(assets, &args, preferred.as_deref()),
         Some("reco") => reco(assets, &args),
+        Some("replay") => replay(assets, args.get(1).ok_or("缺少回放文件或目录")?.as_ref()),
         Some("regress") => regress(assets, args.get(1).cloned()),
         Some("patch") => patch(assets, &args),
         _ => {
@@ -375,6 +377,106 @@ fn patch(assets: &Path, args: &[String]) -> Result<(), Error> {
         println!("已写入 {}", file.display());
     } else {
         println!("（未写入；加 --write 落盘）");
+    }
+    Ok(())
+}
+
+fn replay(assets: &Path, path: &Path) -> Result<(), Error> {
+    use maa_framework::buffer::MaaImageBuffer;
+    use maacoc_engine::{
+        battle_cards::Catalog,
+        frames::{png_size, FrameStore},
+        scouting::analyze_preparation,
+    };
+    let files = if path.is_dir() {
+        let mut seen = std::collections::HashSet::new();
+        FrameStore::open(path)
+            .frames()?
+            .into_iter()
+            .map(|r| path.join(r.file))
+            .filter(|file| seen.insert(file.clone()))
+            .collect::<Vec<_>>()
+    } else {
+        vec![path.to_owned()]
+    };
+    if files.is_empty() {
+        return Err("未找到录制帧".into());
+    }
+    Runner::set_reco_cache_limit(4)?;
+    let runner = open_offline_runner(assets, path)?;
+    let catalog = Catalog::load(assets);
+    for file in files {
+        let bytes = std::fs::read(&file)?;
+        let mut row = serde_json::json!({"file": file});
+        if png_size(&bytes) != maacoc_engine::MATCH_SIZE {
+            row["stage"] = "unsupported".into();
+        } else {
+            let trial = trial_node(
+                runner.resource(),
+                runner.tasker(),
+                runner.bus(),
+                "FindNext",
+                &bytes,
+                None,
+                None,
+            )?;
+            if let Some(error) = trial.error {
+                return Err(error.into());
+            }
+            let mut image = MaaImageBuffer::new()?;
+            image.set_encoded(&bytes)?;
+            let cards = catalog.recognize(&image);
+            row["stage"] = if trial.hit {
+                "preparation"
+            } else if cards.is_empty() {
+                "other"
+            } else {
+                "cards"
+            }
+            .into();
+            row["cards"] = serde_json::to_value(&cards)?;
+            if trial.hit {
+                if let Some(plan) = maacoc_engine::strategy::recommend(&cards) {
+                    row["recommendation"] = serde_json::to_value(plan)?;
+                    let pipeline = plan.strategy.pipeline_override();
+                    let mut order = vec![];
+                    if pipeline["SpreadPan"]["next"] == "AirOpening" {
+                        order.push("AirProbeBalloon");
+                    }
+                    order.extend(
+                        pipeline["Deploy"]["next"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .skip(1)
+                            .filter_map(|n| n.as_str()),
+                    );
+                    // Probe the first matching card only. The image is static;
+                    // the result of a subsequent tap cannot be inferred.
+                    for node in order {
+                        let candidate = trial_node(
+                            runner.resource(),
+                            runner.tasker(),
+                            runner.bus(),
+                            node,
+                            &bytes,
+                            None,
+                            None,
+                        )?;
+                        if let Some(error) = candidate.error {
+                            return Err(error.into());
+                        }
+                        if candidate.hit {
+                            row["firstMatch"] =
+                                serde_json::json!({"node":node,"box":candidate.box_rect,"score":candidate.score});
+                            break;
+                        }
+                    }
+                }
+                row["direction"] = serde_json::to_value(analyze_preparation(&image))?;
+            }
+        }
+        println!("{row}");
     }
     Ok(())
 }

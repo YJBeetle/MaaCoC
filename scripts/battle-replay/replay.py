@@ -5,6 +5,7 @@ import json
 import math
 import re
 import struct
+import subprocess
 from pathlib import Path
 from statistics import mean
 
@@ -60,7 +61,25 @@ def score(targets, plans):
     }
 
 
-def evaluate(samples=SAMPLES, frames=FRAMES):
+def compare(result, targets):
+    """Compare each detected center with a distinct annotated tank."""
+    if result["stage"] != "preparation":
+        raise ValueError(f"{result['file']} 未命中备战界面")
+    direction = result.get("direction") or {}
+    remaining = list(targets)
+    matched = 0
+    for point in direction.get("targets", []):
+        if remaining:
+            closest = min(remaining, key=lambda target: math.dist(target, point))
+            if math.dist(closest, point) <= 8:
+                matched += 1
+                remaining.remove(closest)
+    return {"direction": direction.get("side"), "matched": matched,
+            "unmatched": len(direction.get("targets", [])) - matched,
+            "recommendation": result.get("recommendation"), "firstMatch": result.get("firstMatch")}
+
+
+def evaluate(samples=SAMPLES, frames=FRAMES, engine=None):
     plans = presets()
     results = []
     for sample in json.loads(samples.read_text(encoding="utf-8")):
@@ -71,7 +90,11 @@ def evaluate(samples=SAMPLES, frames=FRAMES):
             raise ValueError(f"{path} 只接受 1280×720 PNG")
         if hashlib.sha256(png).hexdigest() != sample["sha256"]:
             raise ValueError(f"{path} 与标注不符，需重新检查")
-        results.append({"file": path.name, "targets": sample["targets"], "meanDistancePx": score(sample["targets"], plans)})
+        record = {"file": path.name, "targets": sample["targets"], "meanDistancePx": score(sample["targets"], plans)}
+        if engine:
+            raw = subprocess.check_output([engine.resolve(), "replay", path.resolve()], cwd=ROOT)
+            record["observed"] = compare(json.loads(raw), sample["targets"])
+        results.append(record)
     return results
 
 
@@ -79,6 +102,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="对照现有投放点和水平镜像点，测量已标注建筑与最近落点的平均屏幕距离")
     parser.add_argument("--samples", type=Path, default=SAMPLES)
     parser.add_argument("--frames", type=Path, default=FRAMES)
+    parser.add_argument("--engine", type=Path, help="调用本地 maacoc-engine replay 核对识别结果")
     args = parser.parse_args()
-    for record in evaluate(args.samples, args.frames):
+    for record in evaluate(args.samples, args.frames, args.engine):
         print(json.dumps(record, ensure_ascii=False))

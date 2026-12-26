@@ -28,3 +28,19 @@ python3 -B -m unittest discover scripts/battle-replay
 ```sh
 python3 scripts/battle-replay/replay.py --samples /path/to/labels.json --frames /path/to/frames
 ```
+
+## 用引擎核对卡牌和目标
+
+从仓库根目录运行。请先按主 README 准备本地 SDK。
+
+```sh
+cargo build --release --locked --bin maacoc-engine
+target/release/maacoc-engine replay tests/fixtures/frames
+python3 scripts/battle-replay/replay.py --engine target/release/maacoc-engine
+```
+
+`replay` 接受一张 PNG 或包含 index.jsonl、recordings-v1 的录制根目录。按文件路径去重，每张图输出一行 JSON。只对命中 FindNext 的 1280×720 备战画面生成方向和战术建议。其他帧可显示识别卡牌，尺寸不符时标为 unsupported。回放只执行识别，不发送触控。
+
+`recommendation` 依据可读数量选择预设，`firstMatch` 依照预设顺序在原图尝试匹配首张卡。若无建议或未命中，相应字段缺省。静态图片无法模拟后续镜头、部队移动或实际收益。
+
+对照脚本的 `observed` 会核对方向建议中的目标中心，每个中心最多匹配一个 8 像素以内的标注。未给出方向时 matched 和 unmatched 均为 0。三个校准样本中，0002 命中右侧 3 个，0046 命中左侧 4 个，0020 未给出方向。校准样本不能代表其他阵型的准确率。
