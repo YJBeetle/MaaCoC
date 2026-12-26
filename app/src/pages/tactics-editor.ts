@@ -1,67 +1,178 @@
-import type { ArmyCard, Settings, Tactics } from "../api";
+import type { ArmyCard, Frame, Settings, TacticStep, Tactics } from "../api";
 import { validateTactics } from "../tactics";
 import { el } from "../dom";
+import { cardName, tacticPoint } from "./army-tools";
 
 export class TacticsEditor {
-  readonly element = el("div", {class:"tactics-editor"});
+  readonly element = el("div", { class: "tactics-editor" });
   private key = "";
   private settings!: Settings;
   private cards: ArmyCard[] = [];
   private busy = false;
-  private error = el("p", {role:"alert"});
+  private saving = false;
+  private error = el("p", { class: "army-error", role: "alert" });
+  private current = 0;
+  private image = "";
+  private frame: Frame | null = null;
+
   constructor(private persist: (next: Partial<Settings>) => Promise<void>) {}
 
-  render(settings: Settings, cards: ArmyCard[], busy: boolean) {
-    this.settings=settings; this.cards=cards; this.busy=busy;
-    const key=JSON.stringify([settings.tactics,settings.army,busy,cards.length]);
-    if (key===this.key) return;
-    this.key=key;
-    const plan=settings.tactics;
-    const enabled=el("input",{type:"checkbox","aria-label":"启用自定义战术"}); enabled.checked=plan.enabled;
-    const camera=el("input",{type:"checkbox","aria-label":"战术开始前缩小并向右拖动画面"}); camera.checked=plan.prepareCamera;
-    enabled.addEventListener("change",()=>void this.save({...plan,enabled:enabled.checked}));
-    camera.addEventListener("change",()=>void this.save({...plan,prepareCamera:camera.checked}));
-    const enableLabel=el("label"); enableLabel.append(enabled,document.createTextNode("启用自定义战术"));
-    const cameraLabel=el("label"); cameraLabel.append(camera,document.createTextNode("先缩小并向右拖动画面"));
-    const toolbar=el("div",{class:"army-toolbar"}); toolbar.append(enableLabel,cameraLabel);
-    const list=el("div",{class:"tactic-steps"});
-    plan.steps.forEach((step,i)=>{
-      const row=el("div",{class:"tactic-step"});
-      row.append(el("strong",{text:`${i+1}`}));
-      const select=el("select",{"aria-label":`步骤 ${i+1} 卡牌`});
-      for (const card of cards) select.append(el("option",{value:card.id,text:`${card.group} · ${card.name}`}));
-      select.value=step.card;
-      select.addEventListener("change",()=>void this.save({...plan,steps:plan.steps.map((s,n)=>n===i?{...s,card:select.value}:s)}));
-      row.append(select);
-      for (const [field,label,min,max] of [["count","点击次数",1,400],["x","X",0,1279],["y","Y",40,560],["delayMs","步骤前等待 ms",0,60000],["intervalMs","点击后等待 ms",50,5000]] as const) {
-        const wrap=el("label",{text:label});
-        const input=el("input",{type:"number",min:String(min),max:String(max),step:"1",value:String(step[field]),"aria-label":`步骤 ${i+1} ${label}`});
-        input.addEventListener("change",()=>void this.save({...plan,steps:plan.steps.map((s,n)=>n===i?{...s,[field]:Number(input.value)}:s)}));
-        wrap.append(input); row.append(wrap);
-      }
-      for (const [text,delta] of [["↑",-1],["↓",1]] as const) {
-        const button=el("button",{text,"aria-label":`步骤 ${i+1} ${delta<0?"上移":"下移"}`});
-        button.disabled=busy || i+delta<0 || i+delta>=plan.steps.length;
-        button.addEventListener("click",()=>{const steps=[...plan.steps]; [steps[i],steps[i+delta]]=[steps[i+delta],steps[i]]; void this.save({...plan,steps});}); row.append(button);
-      }
-      const remove=el("button",{text:"删除","aria-label":`删除步骤 ${i+1}`});
-      remove.addEventListener("click",()=>{const steps=plan.steps.filter((_,n)=>n!==i); void this.save({...plan,steps,enabled:steps.length?plan.enabled:false});}); row.append(remove);
-      list.append(row);
-    });
-    const add=el("md-outlined-button",{text:"添加释放步骤"});
-    add.toggleAttribute("disabled",busy||plan.steps.length>=32||!cards.length);
-    add.addEventListener("click",()=>void this.save({...plan,steps:[...plan.steps,{card:settings.army.entries[0]?.id || cards[0].id,count:1,x:150,y:310,delayMs:0,intervalMs:150}]}));
-    this.element.replaceChildren(el("h2",{text:"自定义战术"}),
-      el("p",{text:"按顺序选择卡牌并点击固定位置；等待时间从前一步结束开始计算。步骤完成后按设置中的投放策略释放剩余卡牌。"}),
-      el("p",{text:"坐标以 1280×720 画面为准，Y 限制在 40～560。点击次数不保证成功投放数量；不可用的卡牌跳过。先添加步骤再启用，停止后编辑，下一次开始生效。"}),
-      toolbar,list,add,this.error);
-    this.element.querySelectorAll<HTMLInputElement|HTMLSelectElement>("input,select").forEach(e=>e.disabled=busy);
-    if (busy) this.element.querySelectorAll<HTMLButtonElement>("button").forEach(e=>e.disabled=true);
+  clearImage() {
+    if (this.image) this.key = "";
+    this.frame = null;
+    this.image = "";
   }
 
-  private async save(plan: Tactics) {
-    if (this.busy) return;
-    try { validateTactics(plan,this.cards); await this.persist({tactics:plan}); this.error.textContent=""; }
-    catch (err) { this.error.textContent=String(err); this.key=""; this.render(this.settings,this.cards,this.busy); }
+  render(settings: Settings, cards: ArmyCard[], busy: boolean, frame: Frame | null) {
+    this.settings = settings;
+    this.cards = cards;
+    this.busy = busy;
+    this.frame = frame;
+    const plan = settings.tactics;
+    const locked = busy || this.saving;
+    this.current = Math.max(0, Math.min(this.current, plan.steps.length - 1));
+    const key = JSON.stringify([plan, settings.army, locked, cards.length, this.current, !!this.image, this.canFreeze()]);
+    if (key === this.key) return;
+    this.key = key;
+    const toolbar = el("div", { class: "army-toolbar" });
+    for (const [prop, label] of [["enabled", "启用自定义战术"], ["prepareCamera", "先缩小并向右拖动画面"]] as const) {
+      const input = el("input", { type: "checkbox" });
+      input.checked = plan[prop];
+      input.disabled = locked || (prop === "enabled" && !plan.steps.length);
+      input.onchange = () => void this.save({ ...plan, [prop]: input.checked });
+      const field = el("label");
+      field.append(input, document.createTextNode(label));
+      toolbar.append(field);
+    }
+    const add = el("md-outlined-button", { text: "添加步骤" });
+    add.toggleAttribute("disabled", locked || plan.steps.length >= 32 || !cards.length);
+    add.onclick = () => {
+      const step = { card: settings.army.entries[0]?.id || cards[0].id, count: 1, x: 150, y: 310, delayMs: 0, intervalMs: 150 };
+      void this.save({ ...plan, steps: [...plan.steps, step] }, plan.steps.length);
+    };
+    toolbar.append(add);
+    const workspace = el("div", { class: "tactic-workspace" });
+    const side = el("div", { class: "tactic-steps" });
+    const view = el("div");
+    view.append(this.map(plan, locked));
+    const freeze = el("button", { type: "button", text: this.image ? "返回坐标网格" : "使用当前画面" });
+    freeze.disabled = !this.image && !this.canFreeze();
+    freeze.onclick = () => {
+      this.image = this.image ? "" : this.frame?.dataUrl ?? "";
+      this.refresh();
+    };
+    const caption = el("div", { class: "tactic-caption" });
+    caption.append(freeze, el("span", { text: this.image ? "定格预览 · 仅供定位" : "可定格 16:9 横屏预览" }));
+    view.append(caption);
+    const active = plan.steps[this.current];
+    if (active) view.append(this.editor(plan, active, locked));
+    view.append(this.error);
+    side.append(el("h2", { text: `投放顺序 · ${plan.steps.length}/32` }));
+    if (!active) side.append(el("p", { text: "先添加步骤，再选择卡牌和投放位置。" }));
+    plan.steps.forEach((step, index) => {
+      const card = cards.find(c => c.id === step.card);
+      const item = el("button", { type: "button", class: "tactic-item", "aria-pressed": String(index === this.current) });
+      item.append(el("span", { text: String(index + 1) }));
+      if (card) item.append(el("img", { src: card.preview, alt: "" }));
+      item.append(el("span", { text: card ? cardName(card) : step.card }), el("small", { text: "×" + step.count }));
+      item.onclick = () => { this.current = index; this.refresh(); };
+      side.append(item);
+    });
+    workspace.append(side, view);
+    const help = el("p", { text: busy ? "流程运行中，停止后可编辑战术。" :
+      "选择步骤后点击网格定位。按 1280 × 720 固定坐标投放，灰色区域不可选。不可用卡牌会跳过，剩余卡牌沿用通用策略。" });
+    this.element.replaceChildren(toolbar, help, workspace);
+    const selected = side.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (selected) side.scrollTop = selected.offsetTop - side.clientHeight / 2;
+  }
+
+  private canFreeze() {
+    return !!this.frame?.landscape && this.frame.width * 9 === this.frame.height * 16;
+  }
+
+  private map(plan: Tactics, locked: boolean) {
+    const board = el("div", { class: "tactic-map", "aria-label": "投放坐标，亦可用下方 X 和 Y 输入框调整", role: "img" });
+    if (this.image) board.append(el("img", { src: this.image, alt: "" }));
+    else board.append(el("div", { class: "tactic-field" }));
+    board.append(el("div", { class: "tactic-mask" }));
+    plan.steps.forEach((step, i) => {
+      const marker = el("span", { class: "tactic-marker", text: String(i + 1) });
+      marker.classList.toggle("active", this.current === i);
+      marker.style.left = (step.x + 0.5) / 12.8 + "%";
+      marker.style.top = (step.y + 0.5) / 7.2 + "%";
+      board.append(marker);
+    });
+    if (!locked && plan.steps.length) {
+      board.classList.add("editable");
+      board.onclick = event => {
+        const box = board.getBoundingClientRect();
+        const point = tacticPoint((event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height);
+        if (!point) { this.error.textContent = "请在 Y 为 40～560 的区域内选择投放点。"; return; }
+        this.patch(plan, point);
+      };
+    }
+    return board;
+  }
+
+  private editor(plan: Tactics, step: TacticStep, locked: boolean) {
+    const row = el("div", { class: "tactic-step" });
+    const index = this.current;
+    const select = el("select", { "aria-label": `步骤 ${index + 1} 卡牌` });
+    for (const card of this.cards) {
+      select.append(el("option", { value: card.id, text: `${cardName(card)} · ${card.name}` }));
+    }
+    select.value = step.card;
+    select.disabled = locked;
+    select.onchange = () => this.patch(plan, { card: select.value });
+    row.append(el("strong", { text: `第 ${index + 1} 步` }), select);
+    for (const [text, delta] of [["↑", -1], ["↓", 1]] as const) {
+      const move = el("button", { type: "button", text, "aria-label": delta < 0 ? "上移" : "下移" });
+      const target = index + delta;
+      move.disabled = locked || target < 0 || target >= plan.steps.length;
+      move.onclick = () => {
+        const steps = [...plan.steps];
+        [steps[index], steps[target]] = [steps[target], steps[index]];
+        void this.save({ ...plan, steps }, target);
+      };
+      row.append(move);
+    }
+    const remove = el("button", { type: "button", text: "删除" });
+    remove.disabled = locked;
+    remove.onclick = () => {
+      const steps = plan.steps.filter((_, i) => i !== index);
+      void this.save({ ...plan, steps, enabled: steps.length ? plan.enabled : false });
+    };
+    row.append(remove);
+    const fields = el("div", { class: "tactic-fields" });
+    for (const [field, label, min, max] of [["count", "点击次数", 1, 400], ["x", "X", 0, 1279], ["y", "Y", 40, 560], ["delayMs", "等待 ms", 0, 60000], ["intervalMs", "间隔 ms", 50, 5000]] as const) {
+      const wrap = el("label", { text: label });
+      const input = el("input", { type: "number", min: String(min), max: String(max), step: "1", value: String(step[field]) });
+      input.disabled = locked;
+      input.onchange = () => this.patch(plan, { [field]: input.valueAsNumber });
+      wrap.append(input);
+      fields.append(wrap);
+    }
+    row.append(fields);
+    return row;
+  }
+
+  private patch(plan: Tactics, patch: Partial<TacticStep>) {
+    void this.save({ ...plan, steps: plan.steps.map((step, i) => i === this.current ? { ...step, ...patch } : step) });
+  }
+
+  private refresh() {
+    this.render(this.settings, this.cards, this.busy, this.frame);
+  }
+
+  private async save(plan: Tactics, index = this.current) {
+    if (this.busy || this.saving) return;
+    this.saving = true;
+    try {
+      validateTactics(plan, this.cards);
+      await this.persist({ tactics: plan });
+      this.current = index;
+      this.error.textContent = "";
+    } catch (err) { this.error.textContent = String(err); }
+    finally { this.saving = false; this.key = ""; this.refresh(); }
   }
 }

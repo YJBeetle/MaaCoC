@@ -1,7 +1,8 @@
-import type { ArmyCard, Settings, Status } from "../api";
+import type { ArmyCard, ArmyPlan, Frame, Settings, Status } from "../api";
 import { encodeArmy, decodeArmy } from "../army-share";
 import { el } from "../dom";
 import { TacticsEditor } from "./tactics-editor";
+import { cardName, changedCards, matchesCard } from "./army-tools";
 import "./army-page.css";
 
 const GROUPS = [["Unit", "兵种", 6], ["Spell", "法术", 6], ["Siege", "战车", 3]] as const;
@@ -19,8 +20,8 @@ export class ArmyPage {
   private hint = el("p", { class: "army-hint" });
   private apply = el("md-filled-button", { text: "应用到手机" });
   private read = el("md-outlined-button", { text: "读取手机卡组" });
-  private stop = el("md-outlined-button", { text: "停止当前流程" });
-  private search = el("input", { type: "search", placeholder: "搜索英文名称…", "aria-label": "搜索卡牌" });
+  private stop = el("md-outlined-button", { text: "停止配卡" });
+  private search = el("input", { type: "search", placeholder: "搜索中文 / 英文 / 编号", "aria-label": "搜索卡牌" });
   private clear = el("md-text-button", { text: "清空" });
   private importButton = el("md-outlined-button", { text: "导入分享码" });
   private filters = new Map<string, HTMLButtonElement>();
@@ -32,6 +33,10 @@ export class ArmyPage {
   private catalogCards: ArmyCard[] | null = null;
   private selectedCards: ArmyCard[] | null = null;
   private busy = false;
+  private pending: "apply" | "read" | "stop" | null = null;
+  private phone: { army: ArmyPlan; device: string | null; time: string } | null = null;
+  private comparison = el("span", { class: "army-comparison", role: "status" });
+  private frame: Frame | null = null;
   private saving = false;
   private settings!: Settings;
   private cards: ArmyCard[] = [];
@@ -59,15 +64,17 @@ export class ArmyPage {
     const deck = el("aside", { class: "army-deck card", "aria-label": "已选卡组" });
     const heading = el("div", { class: "army-deck-heading" });
     const title = el("div");
-    title.append(el("h2", { text: "已选卡组" }), this.summary);
+    title.append(el("h2", { text: "本地草稿" }), this.summary);
     heading.append(title, this.clear);
     this.clear.addEventListener("click", () => void this.save({ army: { entries: [] } }));
-    this.apply.addEventListener("click", () => void apply());
-    this.read.addEventListener("click", () => void read());
-    this.stop.addEventListener("click", () => void stop());
+    this.apply.addEventListener("click", () => void this.request("apply", apply));
+    this.read.addEventListener("click", () => void this.request("read", read));
+    this.stop.addEventListener("click", () => void this.request("stop", stop));
     const actions = el("div", { class: "army-deck-actions" });
-    actions.append(this.error, this.hint, this.apply, this.read, this.stop);
-    deck.append(heading, this.totals, this.selected, actions);
+    const buttonsRow = el("div", { class: "army-phone-buttons" });
+    buttonsRow.append(this.read, this.apply);
+    actions.append(this.error, this.hint, buttonsRow, this.stop);
+    deck.append(heading, this.totals, this.comparison, this.selected, actions);
     const workspace = el("div", { class: "army-workspace" });
     workspace.append(library, deck);
     const sharing = this.buildSharing();
@@ -104,7 +111,7 @@ export class ArmyPage {
       catch (err) { message.textContent = String(err); }
     });
     this.importButton.addEventListener("click", async () => {
-      if (this.busy || this.saving) return;
+      if (this.busy || this.saving || this.pending) return;
       try {
         const next = decodeArmy(share.value, this.cards);
         message.textContent = await this.save(next) ? "已载入卡组和战术。到“选卡”检查后，再应用到手机。" : this.error.textContent;
@@ -116,10 +123,32 @@ export class ArmyPage {
     return sharing;
   }
 
-  render(state: { settings: Settings; cards: ArmyCard[]; status: Status }) {
+  recordPhoneArmy(army: ArmyPlan, device: string | null) {
+    this.phone = { army: structuredClone(army), device, time: new Date().toLocaleTimeString("zh-CN", { hour12: false }) };
+  }
+
+  clearPhoneArmy() {
+    this.phone = null;
+    this.tactics.clearImage();
+  }
+
+  private async request(operation: "read" | "apply" | "stop", action: () => Promise<void>) {
+    if (this.pending || this.saving || (operation !== "stop" && this.busy)) return;
+    this.pending = operation;
+    this.error.textContent = "";
+    if (operation === "apply") this.phone = null;
+    this.updateControls();
+    try { await action(); }
+    catch (err) { this.error.textContent = String(err); }
+    finally { this.pending = null; this.updateControls(); }
+  }
+
+  render(state: { settings: Settings; cards: ArmyCard[]; status: Status; frame?: Frame | null }) {
     this.settings = state.settings; this.cards = state.cards; this.status = state.status;
+    if ("frame" in state) this.frame = state.frame ?? null;
+    if (state.status.phase === "idle" || this.phone && state.settings.preferredDevice !== this.phone.device) this.clearPhoneArmy();
     this.busy = state.status.phase === "running";
-    this.tactics.render(this.settings, this.cards, this.busy || this.saving);
+    this.tactics.render(this.settings, this.cards, this.busy || this.saving || !!this.pending, this.frame);
     this.updateCatalog();
     this.updateSelection();
     this.updateControls();
@@ -144,14 +173,17 @@ export class ArmyPage {
   }
 
   private async setCount(id: string, count: number) {
-    if (this.busy || this.saving) return;
-    const entries = this.settings.army.entries.filter(entry => entry.id !== id);
-    if (count > 0) entries.push({ id, count });
+    if (this.busy || this.saving || this.pending) return;
+    const entries = [...this.settings.army.entries];
+    const index = entries.findIndex(entry => entry.id === id);
+    if (index < 0 && count > 0) entries.push({ id, count });
+    else if (index >= 0 && count > 0) entries[index] = { id, count };
+    else if (index >= 0) entries.splice(index, 1);
     await this.save({ army: { entries } });
   }
 
   private async save(next: Partial<Settings>): Promise<boolean> {
-    if (this.busy || this.saving) return false;
+    if (this.busy || this.saving || this.pending) return false;
     this.saving = true; this.updateControls();
     try { await this.persist(next); this.error.textContent = ""; return true; }
     catch (err) { this.error.textContent = String(err); return false; }
@@ -164,11 +196,12 @@ export class ArmyPage {
     const key = JSON.stringify([this.group, this.search.value]);
     if (key === this.catalogKey && this.catalogCards === this.cards) return;
     this.catalogKey = key; this.catalogCards = this.cards; this.controls.clear();
-    const cards = this.cards.filter(card => card.group === this.group && card.name.toLowerCase().includes(this.search.value.trim().toLowerCase()));
+    const cards = this.cards.filter(card => card.group === this.group && matchesCard(card, this.search.value));
+    this.grid.scrollTop = 0;
     this.results.textContent = `${cards.length} 张卡牌`;
     this.grid.replaceChildren(...cards.map(card => {
       const tile = el("div", { class: "army-card" });
-      tile.append(el("img", { src: card.preview, alt: "", loading: "lazy" }), el("span", { class: "army-card-name", text: card.name }));
+      tile.append(el("img", { src: card.preview, alt: "", loading: "lazy" }), el("span", { class: "army-card-name", text: cardName(card), title: card.name }));
       this.controls.set(card.id, this.quantity(card, tile, ""));
       return tile;
     }));
@@ -178,23 +211,46 @@ export class ArmyPage {
 
   private updateSelection() {
     const entries = this.settings.army.entries;
+    const delta = this.phone ? changedCards(this.settings.army, this.phone.army) : new Map<string, number>();
+    const signature = JSON.stringify([entries, this.phone]);
+    if (signature === this.selectedKey && this.selectedCards === this.cards) return;
+    this.selectedKey = signature;
+    this.comparison.hidden = !this.phone;
+    if (this.phone) this.comparison.textContent = `手机快照 ${this.phone.time} · ${delta.size ? delta.size + " 种有变化" : "与草稿一致"}`;
     this.summary.textContent = entries.length ? `${entries.length} 种 · 共 ${entries.reduce((sum, entry) => sum + entry.count, 0)} 张` : "从左侧添加卡牌";
     this.totals.replaceChildren(...GROUPS.map(([group, name, max]) => {
       const amount = entries.filter(entry => this.cards.find(card => card.id === entry.id)?.group === group).length;
       return el("span", { class: amount > max ? "over-limit" : "", text: `${name} ${amount}/${max} 种` });
     }));
     // Quantity changes must not replace a focused input or move a row.
-    const key = JSON.stringify(entries.map(entry => entry.id).sort());
-    if (key === this.selectedKey && this.selectedCards === this.cards) return;
-    this.selectedKey = key; this.selectedCards = this.cards; this.selectedControls.clear();
-    const cards = this.cards.filter(card => entries.some(entry => entry.id === card.id));
-    this.selected.replaceChildren(...cards.map(card => {
-      const row = el("div", { class: "army-selected-row" });
-      row.append(el("img", { src: card.preview, alt: "" }), el("span", { text: card.name }));
-      this.selectedControls.set(card.id, this.quantity(card, row, "已选 "));
-      return row;
-    }));
-    if (!entries.length) {
+    if (this.selectedCards !== this.cards) {
+      this.selectedCards = this.cards;
+      this.selectedControls.clear();
+      this.selected.replaceChildren();
+    }
+    for (const [id, control] of this.selectedControls) {
+      if (!this.count(id) && !delta.has(id)) {
+        control.host.remove();
+        this.selectedControls.delete(id);
+      }
+    }
+    this.selected.querySelector(".army-empty")?.remove();
+    for (const card of this.cards) {
+      if (!this.count(card.id) && !delta.has(card.id)) continue;
+      let control = this.selectedControls.get(card.id);
+      if (!control) {
+        const row = el("div", { class: "army-selected-row" });
+        const name = el("span", { text: cardName(card), title: card.name });
+        name.append(el("small"));
+        row.append(el("img", { src: card.preview, alt: "" }), name);
+        control = this.quantity(card, row, "已选 ");
+        this.selectedControls.set(card.id, control);
+        this.selected.append(row);
+      }
+      const diff = control.host.querySelector("small")!;
+      diff.textContent = delta.has(card.id) ? `手机 ${delta.get(card.id)} → 草稿 ${this.count(card.id)}` : "";
+    }
+    if (!entries.length && !delta.size) {
       const empty = el("div", { class: "army-empty" });
       empty.append(el("md-icon", { text: "style" }), el("strong", { text: "组建你的军队" }), el("span", { text: "点击卡牌下方的 +，或读取手机上的现有配置。" }));
       this.selected.append(empty);
@@ -203,7 +259,10 @@ export class ArmyPage {
 
   private updateControls() {
     if (!this.settings) return;
-    const locked = this.busy || this.saving;
+    const locked = this.busy || this.saving || !!this.pending;
+    const editingPhone = this.busy && (this.status.taskKind === "readArmy" || this.status.taskKind === "applyArmy");
+    const reading = this.pending === "read" || (editingPhone && this.status.taskKind === "readArmy");
+    const applying = this.pending === "apply" || (editingPhone && this.status.taskKind === "applyArmy");
     for (const controls of [this.controls, this.selectedControls]) for (const [id, control] of controls) {
       const count = this.count(id);
       if (document.activeElement !== control.input) control.input.value = String(count);
@@ -217,7 +276,11 @@ export class ArmyPage {
     this.read.toggleAttribute("disabled", locked || this.status?.phase !== "ready");
     this.clear.toggleAttribute("disabled", locked || !this.settings.army.entries.length);
     this.importButton.toggleAttribute("disabled", locked);
-    this.stop.hidden = !this.busy;
-    this.hint.textContent = this.busy ? "流程运行中，停止后可编辑卡组。" : overLimit ? "卡牌种类超出上方限制，请先减少种类。" : this.status?.phase !== "ready" ? "连接设备后可读取或应用卡组。" : "应用时检查可用卡牌和容量，然后替换部队、法术与战车。英雄、宠物和装备保留。";
+    this.read.textContent = reading ? "正在读取…" : "读取手机卡组";
+    this.apply.textContent = applying ? "正在应用…" : "应用到手机";
+    this.stop.hidden = !editingPhone;
+    this.stop.toggleAttribute("disabled", !!this.pending);
+    this.stop.textContent = this.pending === "stop" ? "正在停止…" : reading ? "停止读取" : "停止配卡";
+    this.hint.textContent = reading ? "正在读取手机卡组，成功后将替换本地草稿。" : applying ? "正在核对并应用卡组，请勿操作游戏。" : this.busy ? "挂机中，停止挂机后可编辑卡组。" : overLimit ? "卡牌种类超出上方限制，请先减少种类。" : this.status?.phase !== "ready" ? "连接设备后可读取或应用卡组。" : "读取会替换草稿。应用前核对容量，再替换手机上的兵种、法术和战车。";
   }
 }

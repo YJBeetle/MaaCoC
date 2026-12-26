@@ -1,31 +1,31 @@
-.army-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 18px; }
+.army-page { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
 .army-page [hidden] { display: none !important; }
 .muted { color: var(--md-sys-color-on-surface-variant); font-size: 12px; line-height: 1.6; }
 .army-page h2 { font-size: 18px; font-weight: 500; margin: 0 0 6px; }
 .army-sections { display: flex; gap: 24px; border-bottom: 1px solid var(--md-sys-color-outline-variant); flex: none; }
 .army-sections button { border: 0; border-bottom: 3px solid transparent; padding: 8px 4px 12px; background: transparent; color: var(--md-sys-color-on-surface-variant); font: inherit; cursor: pointer; }
 .army-sections button[aria-selected="true"] { color: var(--md-sys-color-primary); border-color: var(--md-sys-color-primary); }
-.army-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 20px; }
+.army-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 324px; gap: 20px; }
 .army-library, .army-deck { display: flex; flex-direction: column; min-height: 0; }
 .army-library { background: transparent; border-radius: 0; }
 .army-library-toolbar { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; }
 .army-filters { display: flex; padding: 4px; gap: 4px; border-radius: 12px; background: var(--md-sys-color-surface-container); }
-.army-filters button { border: 0; padding: 8px 16px; border-radius: 8px; color: var(--md-sys-color-on-surface-variant); background: transparent; font: inherit; font-size: 13px; cursor: pointer; }
+.army-filters button { border: 0; padding: 8px 12px; border-radius: 8px; color: var(--md-sys-color-on-surface-variant); background: transparent; font: inherit; font-size: 13px; cursor: pointer; }
 .army-filters button[aria-pressed="true"] { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
 .army-page input, .army-page select, .army-page textarea { font: inherit; color: inherit; background: var(--md-sys-color-surface-container-low); border: 1px solid var(--md-sys-color-outline-variant); border-radius: 8px; padding: 10px; }
-.army-page input[type="search"] { width: 200px; font-size: 13px; }
+.army-page input[type="search"] { width: 182px; font-size: 13px; }
 .army-page :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
 .army-catalog-meta { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; color: var(--md-sys-color-on-surface-variant); font-size: 11px; padding: 12px 0; }
-.army-grid { overflow-y: auto; min-height: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); align-content: start; gap: 12px; padding: 2px 6px 12px 2px; }
-.army-card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 8px; border: 1px solid transparent; background: var(--md-sys-color-surface-container); border-radius: 12px; }
+.army-grid { overflow-y: auto; min-height: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(114px, 1fr)); align-content: start; gap: 8px; padding: 2px 6px 12px 2px; }
+.army-card { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 8px 4px; border: 1px solid transparent; background: var(--md-sys-color-surface-container); border-radius: 12px; }
 .army-card.selected { border-color: var(--md-sys-color-primary); background: var(--md-sys-color-surface-container-high); }
-.army-card img { width: 84px; height: 84px; object-fit: contain; }
-.army-card-name { font-size: 12px; line-height: 1.4; text-align: center; overflow-wrap: anywhere; min-height: 2.8em; display: grid; align-items: center; }
+.army-card img { width: 64px; height: 64px; object-fit: contain; }
+.army-card-name { font-size: 12px; line-height: 1.4; text-align: center; overflow-wrap: anywhere; min-height: 1.4em; display: grid; align-items: center; }
 .quantity-control { display: flex; align-items: center; border: 1px solid var(--md-sys-color-outline-variant); border-radius: 8px; overflow: hidden; background: var(--md-sys-color-surface-container-low); }
-.quantity-control button { border: 0; background: transparent; color: var(--md-sys-color-primary); font-size: 20px; width: 32px; height: 32px; cursor: pointer; }
+.quantity-control button { border: 0; background: transparent; color: var(--md-sys-color-primary); font-size: 20px; width: 30px; height: 30px; cursor: pointer; }
 .quantity-control button:hover:enabled { background: var(--md-sys-color-secondary-container); }
 .quantity-control button:disabled { opacity: .3; cursor: default; }
-.quantity-control input { appearance: textfield; -moz-appearance: textfield; width: 42px; padding: 0; border: 0; border-radius: 0; text-align: center; background: transparent; font-size: 13px; height: 32px; }
+.quantity-control input { appearance: textfield; -moz-appearance: textfield; width: 38px; padding: 0; border: 0; border-radius: 0; text-align: center; background: transparent; font-size: 13px; height: 32px; }
 .quantity-control input::-webkit-inner-spin-button, .quantity-control input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .army-deck { border: 1px solid var(--md-sys-color-outline-variant); }
 .army-deck-heading { display: flex; justify-content: space-between; align-items: center; padding: 18px 16px 12px; }
@@ -48,16 +48,41 @@
 .army-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 16px 0; }
 .army-sharing, .army-page .tactics-editor { padding: 24px; max-width: 1100px; overflow-y: auto; margin: 0; }
 .army-sharing textarea { width: 100%; resize: vertical; min-height: 120px; margin-top: 16px; font: 13px/1.7 ui-monospace, monospace; user-select: text; }
-.tactics-editor p { color: var(--md-sys-color-on-surface-variant); font-size: 13px; line-height: 1.7; }
-.tactic-steps { display: grid; gap: 12px; margin-block: 16px; }
-.tactic-step { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; padding: 16px; background: var(--md-sys-color-surface-container); border-radius: 12px; }
-.tactic-step select { max-width: 260px; }
+.army-phone-buttons { display: grid; grid-template-columns: 1.05fr 1fr; gap: 8px; }
+.army-phone-buttons > * { min-width: 0; --md-filled-button-leading-space: 8px; --md-filled-button-trailing-space: 8px; --md-outlined-button-leading-space: 8px; --md-outlined-button-trailing-space: 8px; --md-outlined-button-label-text-size: 13px; --md-filled-button-label-text-size: 13px; }
+.army-comparison, .army-selected-row small { display: block; color: var(--md-sys-color-primary); font-size: 11px; }
+.army-comparison { padding: 8px 16px; background: var(--md-sys-color-surface-container-high); }
+.army-page .tactics-editor { padding: 0 10px 16px 0; flex: 1; width: 100%; min-height: 0; }
+.tactics-editor p { color: var(--md-sys-color-on-surface-variant); font-size: 12px; line-height: 1.6; margin: 8px 0; }
+.tactics-editor .army-error { color: var(--md-sys-color-error); }
+.tactics-editor .army-toolbar { margin: 0; font-size: 13px; }
+.tactics-editor .army-toolbar label { display: flex; align-items: center; gap: 4px; }
+.tactics-editor .army-toolbar input { accent-color: var(--md-sys-color-primary); }
+.tactics-editor .army-toolbar md-outlined-button { margin-left: auto; }
+.tactic-workspace { display: grid; grid-template-columns: minmax(180px, 30%) minmax(0, 1fr); gap: 20px; align-items: start; }
+.tactic-steps { display: grid; gap: 6px; position: relative; max-height: calc(100vh - 260px); overflow: auto; }
+.tactic-steps h2 { font-size: 14px; margin: 8px 0; }
+.tactics-editor button { border: 0; border-radius: 8px; padding: 8px 12px; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); cursor: pointer; }
+.tactics-editor button:disabled { cursor: default; opacity: .5; }
+.tactics-editor .tactic-item { display: grid; grid-template-columns: 18px 36px 1fr auto; text-align: left; align-items: center; gap: 6px; font-size: 12px; background: var(--md-sys-color-surface-container); color: inherit; border: 1px solid transparent; }
+.tactic-item[aria-pressed="true"] { color: var(--md-sys-color-primary); border-color: currentColor; }
+.tactic-item img { width: 36px; height: 36px; }
+.tactic-map { position: relative; aspect-ratio: 16 / 9; width: 100%; max-width: clamp(360px, calc((100vh - 440px) * 16 / 9), 720px); margin-inline: auto; background: var(--md-sys-color-surface-container-high); border-radius: 10px; overflow: hidden; }
+.tactic-map.editable { cursor: crosshair; }
+.tactic-map img, .tactic-mask { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tactic-map .tactic-mask { background: linear-gradient(to bottom, #111a 5.5556%, transparent 5.5556% 77.9167%, #111a 77.9167%); }
+.tactic-field { position: absolute; inset: 0; background: repeating-linear-gradient(35deg, transparent 0 23px, currentColor 23px 24px), repeating-linear-gradient(-35deg, transparent 0 23px, currentColor 23px 24px); opacity: .12; }
+.tactic-marker { position: absolute; display: grid; place-items: center; transform: translate(-50%, -50%); width: 24px; height: 24px; font-size: 12px; border-radius: 50%; color: var(--md-sys-color-on-surface); background: var(--md-sys-color-surface); border: 1px solid currentColor; }
+.tactic-marker.active { z-index: 1; background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); box-shadow: 0 0 0 2px var(--md-sys-color-primary); }
+.tactic-caption { display: flex; gap: 12px; margin-block: 8px; align-items: center; color: var(--md-sys-color-on-surface-variant); font-size: 12px; }
+.tactic-step { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px; font-size: 13px; background: var(--md-sys-color-surface-container); border-radius: 12px; }
+.tactic-step select { min-width: 0; flex: 1 1 140px; }
 .tactic-step label { display: grid; gap: 6px; font-size: 12px; }
-.tactic-step input { width: 90px; }
-.tactic-step button { border: 0; border-radius: 6px; padding: 8px; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); cursor: pointer; }
+.tactic-step input { width: 100%; min-width: 0; padding: 8px; }
+.tactic-fields { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; flex-basis: 100%; }
 @media (max-width: 1050px) {
-  .army-workspace { grid-template-columns: minmax(0, 1fr) 284px; gap: 14px; }
-  .army-grid { grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
+  .army-workspace { grid-template-columns: minmax(0, 1fr) 264px; gap: 14px; }
+  .army-grid { grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
 }
 @media (max-height: 650px) {
   .army-deck-heading { padding-top: 12px; }
