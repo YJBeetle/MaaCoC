@@ -39,6 +39,7 @@ export function createMockApi(): EngineApi {
   let status: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "" };
   if (new URLSearchParams(location.search).get("cards") === "sample") {
     status.cardsReadAt = Date.now();
+    status.cardAdvice = { strategy: "units-first", reason: "先出兵，再用增益法术支援" };
     status.recognizedCards = cards.slice(0, 10).map((card, i) => ({
       id: card.id, name: card.name, icon: card.preview, score: 0.982, x: 91 + i * 96, count: i < 4 ? 11 - i : null,
     }));

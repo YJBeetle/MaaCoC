@@ -99,6 +99,7 @@ pub struct Status {
     pub detail: String,
     /// A task can fail while its device connection remains usable.
     pub task_error: String,
+    pub card_advice: Option<maacoc_engine::strategy::Recommendation>,
     pub cards_read_at: Option<u64>,
     pub battles: usize,
     pub uptime_ms: u64,
@@ -145,6 +146,7 @@ struct RecognizedCard {
 
 #[derive(Default)]
 struct BattleCards {
+    advice: Option<maacoc_engine::strategy::Recommendation>,
     catalog: maacoc_engine::battle_cards::Catalog,
     read_at: Option<u64>,
     results: Vec<RecognizedCard>,
@@ -160,8 +162,9 @@ impl BattleCards {
             "SpreadZoomAgain" | "SpreadPan" if self.results.is_empty() => (),
             _ => return,
         }
-        self.results = runner
-            .cached_battle_cards(&self.catalog)
+        let cards = runner.cached_battle_cards(&self.catalog);
+        self.advice = maacoc_engine::strategy::recommend(&cards);
+        self.results = cards
             .into_iter()
             .map(|card| RecognizedCard {
                 id: card.id,
@@ -284,6 +287,7 @@ impl Inner {
         self.clear_ui_events = true;
         self.last_reco = 0;
         if kind == TaskKind::Farming {
+            self.cards.advice = None;
             self.cards.results.clear();
             self.cards.read_at = None;
             self.metrics
@@ -728,6 +732,7 @@ fn restore_after_farming(inner: &mut Inner) {
 fn status_of(inner: &Inner) -> Status {
     let metrics = inner.metrics.snapshot();
     Status {
+        card_advice: inner.cards.advice,
         cards_read_at: inner.cards.read_at,
         battles: metrics.battles,
         metrics,

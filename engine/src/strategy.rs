@@ -12,6 +12,53 @@ pub enum Strategy {
     AirProbe,
 }
 
+/// A preview for the observed bar. Never replaces the user's live preset.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+pub struct Recommendation {
+    pub strategy: Strategy,
+    pub reason: &'static str,
+}
+
+pub fn recommend(cards: &[crate::battle_cards::Match]) -> Option<Recommendation> {
+    let mut balloons = 0;
+    let mut air = 0;
+    let mut units = false;
+    let mut support = false;
+    let mut opening = false;
+    for card in cards {
+        let Some(n) = card.count.filter(|&n| n > 0) else {
+            continue;
+        };
+        if card.id.starts_with("Unit/") {
+            units = true;
+            match card.name.as_str() {
+                "Balloon" | "RocketBalloon" => balloons += n,
+                "Dragon" | "ElectroDragon" | "SuperDragon" | "DragonRider" | "LavaHound" | "InfernoDragon"
+                | "Lavaloon" => air += n,
+                _ => (),
+            }
+        } else if card.id.starts_with("Spell/") {
+            match card.name.as_str() {
+                "SpellSpeed" | "SpellRage" | "SpellHealing" => support = true,
+                "SpellLightning" | "SpellEarthquake" => opening = true,
+                _ => (),
+            }
+        }
+    }
+    // The probe has three presses. A fourth balloon leaves some margin,
+    // but duration is not a guarantee of how many units are sent.
+    let (strategy, reason) = if balloons >= 4 && air >= 3 {
+        (Strategy::AirProbe, "气球至少 4 个，另有空中主力")
+    } else if units && support && !opening {
+        (Strategy::UnitsFirst, "先出兵，再用增益法术支援")
+    } else if units && opening && !support {
+        (Strategy::SpellsFirst, "携带闪电或地震法术，可先破防")
+    } else {
+        return None;
+    };
+    Some(Recommendation { strategy, reason })
+}
+
 impl Strategy {
     pub fn parse(name: &str) -> crate::Result<Self> {
         match name {
@@ -50,7 +97,33 @@ impl Strategy {
 
 #[cfg(test)]
 mod tests {
-    use super::Strategy;
+    use super::{recommend, Strategy};
+    use crate::battle_cards::Match;
+
+    #[test]
+    fn opening_requires_known_counts_and_reserves_air_probe_for_air_armies() {
+        let card = |group: &str, name: &str, count| Match {
+            id: format!("{group}/{name}"),
+            name: name.into(),
+            count,
+            x: 0,
+            icon: vec![],
+            score: 1.0,
+        };
+        let mut army = vec![card("Unit", "Balloon", Some(4)), card("Unit", "Dragon", Some(3))];
+        assert_eq!(recommend(&army).unwrap().strategy, Strategy::AirProbe);
+        army[0].count = Some(3);
+        assert!(recommend(&army).is_none());
+        army[0].count = None;
+        army.push(card("Spell", "SpellHealing", Some(1)));
+        assert_eq!(recommend(&army).unwrap().strategy, Strategy::UnitsFirst);
+        army.push(card("Spell", "SpellLightning", Some(1)));
+        assert!(recommend(&army).is_none());
+        army[2].count = Some(0);
+        assert_eq!(recommend(&army).unwrap().strategy, Strategy::SpellsFirst);
+        army[1].count = None;
+        assert!(recommend(&army).is_none());
+    }
 
     #[test]
     fn results_check_dialogs_before_direct_return_and_never_surrender() -> crate::Result<()> {

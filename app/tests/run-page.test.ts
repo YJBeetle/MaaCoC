@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { NodeEvent, Status } from "../src/api.ts";
-import { recognizedCardLabel, runStage } from "../src/battle-panel.ts";
+import { adviceLabel, recognizedCardLabel, runStage } from "../src/battle-panel.ts";
 
 const status: Status = { phase: "running", currentNode: "", detail: "", uptimeMs: 0, battles: 0, panel: "" };
 
@@ -30,4 +30,9 @@ test("card labels use recognized names and keep zero distinct from an unknown co
   assert.equal(recognizedCardLabel({ ...card, count: 0 }).count, "×0");
   assert.equal(recognizedCardLabel({ ...card, count: 40 }).count, "×40");
   assert.equal(recognizedCardLabel({ ...card, name: "活动卡" }).name, "活动卡");
+});
+
+test("card suggestions are distinct from the active strategy", () => {
+  assert.equal(adviceLabel(null), "");
+  assert.equal(adviceLabel({ strategy: "air-probe", reason: "气球充足" }), "建议 · 气球探路");
 });

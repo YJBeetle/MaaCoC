@@ -73,6 +73,7 @@ export interface RecognizedCard {
 
 export interface Status {
   recognizedCards?: RecognizedCard[];
+  cardAdvice?: { strategy: Strategy; reason: string } | null;
   cardsReadAt?: number | null;
   metrics?: MetricsSnapshot;
   taskKind?: "farming" | "readArmy" | "applyArmy" | null;

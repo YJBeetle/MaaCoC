@@ -58,12 +58,18 @@ function currentNode(status: Status, events: NodeEvent[]) {
   return nodeName(status.currentNode);
 }
 
+const presetLabels = { "units-first": "兵种优先", "spells-first": "法术优先", "left-spread": "左侧分散投放", "air-probe": "气球探路" };
+
 export function strategyLabel(settings: Settings): string {
-  const preset = { "units-first": "兵种优先", "spells-first": "法术优先", "left-spread": "左侧分散投放", "air-probe": "气球探路" }[settings.strategy];
+  const preset = presetLabels[settings.strategy];
   return settings.tactics.enabled ? `自定义战术 · ${preset}` : preset;
 }
 
-type CardReadings = Pick<Status, "recognizedCards" | "cardsReadAt">;
+type CardReadings = Pick<Status, "recognizedCards" | "cardsReadAt" | "cardAdvice">;
+
+export function adviceLabel(advice: Status["cardAdvice"]) {
+  return advice ? "建议 · " + presetLabels[advice.strategy] : "";
+}
 const heroNames: Record<string, string> = {
   King: "野蛮人之王", Queen: "弓箭女皇", Prince: "亡灵王子", Warden: "大守护者", Mars: "飞盾战神", Duke: "飞龙公爵",
 };
@@ -97,6 +103,7 @@ function cardItem(card: RecognizedCard) {
 export class BattlePanel {
   readonly element = el("div", { class: "card bordered battle-panel" });
   private readonly cards = el("ol", { class: "battle-cards", "aria-label": "最近识别的卡牌", tabindex: "0" });
+  private readonly advice = el("span", { class: "battle-advice" });
   private readonly progress = el("span", { class: "battle-progress" });
   private readonly empty = el("div", { class: "battle-empty", text: "进入战斗后显示识别到的卡牌" });
   private previous: RecognizedCard[] = [];
@@ -104,14 +111,16 @@ export class BattlePanel {
 
   constructor() {
     const heading = el("div", { class: "battle-heading" });
-    heading.append(el("span", { text: "最近识别的卡牌" }), this.progress);
+    heading.append(el("span", { text: "最近识别的卡牌" }), this.advice, this.progress);
     this.cards.hidden = true;
     this.element.append(heading, this.cards, this.empty);
   }
 
-  render({ recognizedCards = [], cardsReadAt }: CardReadings) {
+  render({ recognizedCards = [], cardsReadAt, cardAdvice }: CardReadings) {
     const readAt = recognizedCards.length ? cardsReadAt ?? null : null;
     if (readAt !== this.readAt) {
+      this.advice.textContent = readAt == null ? "" : adviceLabel(cardAdvice);
+      this.advice.title = cardAdvice ? cardAdvice.reason + "。仅供参考，不自动切换。" : "";
       this.progress.textContent = readAt == null ? "" : new Date(readAt).toLocaleTimeString("zh-CN", { hour12: false });
       this.readAt = readAt;
     }
