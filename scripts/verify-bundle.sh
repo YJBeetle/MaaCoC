@@ -25,7 +25,7 @@ one_installer() {
 
 check_resources() {
     local dir="$1" item
-    for item in assets/pipeline/main.json MaaAgentBinary/{maatouch/universal/maatouch,LICENSE} \
+    for item in LICENSE assets/pipeline/main.json MaaAgentBinary/{maatouch/universal/maatouch,LICENSE} \
                 assets/model/ocr/{det.onnx,rec.onnx,keys.txt}; do
         [ -s "$dir/$item" ] || fail "安装包里缺 $item"
     done
@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as work:
         installer = subprocess.list2cmdline([payload]) + f" /S /D={directory}"
         subprocess.run(installer, cwd=work, timeout=180, check=True)
         exe, = [directory / name for name in ("maacoc-app.exe", "MaaCoC.exe") if (directory / name).is_file()]
-        for item in [exe, directory / "MaaFramework.dll", directory / "MaaAgentBinary/maatouch/universal/maatouch",
+        for item in [exe, directory / "LICENSE", directory / "MaaFramework.dll", directory / "MaaAgentBinary/maatouch/universal/maatouch",
                      directory / "MaaAgentBinary/LICENSE",
                      *(directory / p.name for p in Path("app/src-tauri/native").glob("*.dll"))]:
             if not item.is_file() or not item.stat().st_size:

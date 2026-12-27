@@ -31,6 +31,7 @@
       "icons/icon.ico"
     ],
     "resources": {
+      "../../LICENSE": "LICENSE",
       "../../assets": "assets",
       "../../vendor/share/MaaAgentBinary/maatouch/universal/maatouch": "MaaAgentBinary/maatouch/universal/maatouch",
       "../../vendor/share/MaaAgentBinary/LICENSE": "MaaAgentBinary/LICENSE",
