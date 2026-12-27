@@ -1085,8 +1085,16 @@ async fn frame(state: State<'_, AppState>) -> Result<Option<Frame>, String> {
         .await
 }
 
+#[cfg(desktop)]
+mod installation;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let context = tauri::generate_context!();
+    #[cfg(desktop)]
+    if std::env::args_os().skip(1).any(|arg| arg == "--verify-installation") {
+        installation::run(context.package_info());
+    }
     tauri::Builder::default()
         .setup(|app| {
             // The SDK has no file log level. Disable its unfiltered disk log
@@ -1142,7 +1150,7 @@ pub fn run() {
         // A battle is a resident task that keeps tapping the phone. Stopping it
         // on the way out is the difference between closing a window and a
         // device that clicks forever.
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("启动 MaaCoC 失败")
         .run(|app, event| {
             // Native macOS Quit (Cmd+Q) can deliver Exit directly, without

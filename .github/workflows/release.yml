@@ -26,10 +26,8 @@ jobs:
             bundles: app,dmg
           - os: windows-latest
             bundles: nsis
-          # AppImage 需要 linuxdeploy，runner 上没有 FUSE，报错只有
-          # “failed to run linuxdeploy”一句，先只出 .deb。
           - os: ubuntu-22.04
-            bundles: deb
+            bundles: deb,appimage
     defaults:
       run:
         shell: bash
@@ -40,7 +38,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get -o Acquire::Retries=4 update
-          sudo apt-get -o Acquire::Retries=4 install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+          sudo apt-get -o Acquire::Retries=4 install -y \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev xvfb xauth \
+            libfuse2 patchelf librsvg2-bin squashfs-tools
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -62,21 +62,33 @@ jobs:
 
       - name: 打包
         working-directory: app
-        run: ./node_modules/.bin/tauri build --bundles "${{ matrix.bundles }}"
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # linuxdeploy 及其插件解包运行，保留 SDK 预编译动态库的符号。
+            export APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=true
+            ./node_modules/.bin/tauri build --verbose --bundles "${{ matrix.bundles }}"
+          else
+            ./node_modules/.bin/tauri build --bundles "${{ matrix.bundles }}"
+          fi
 
       - name: 检查产物里确实带了资源和运行库
         run: ./scripts/verify-bundle.sh
+
+      - name: 从 DMG、NSIS、DEB 和 AppImage 启动无设备自检
+        timeout-minutes: 6
+        run: ./scripts/verify-bundle.sh --smoke
 
       - uses: actions/upload-artifact@v4
         with:
           name: maacoc-${{ runner.os }}
           path: |
             target/release/bundle/dmg/*.dmg
-            target/release/bundle/macos/*.app
             target/release/bundle/nsis/*.exe
             target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
           overwrite: true
+          retention-days: 7
 
   publish:
     name: 汇总并发布三个平台的安装包

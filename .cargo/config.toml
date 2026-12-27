@@ -5,7 +5,8 @@ MAA_SDK_PATH = { value = "vendor", relative = true }
 
 # Ship-time layout: the MaaFramework libraries sit next to the executable while
 # developing (scripts/sync-libs.sh copies them there), and land in the bundle's
-# resource directory once packaged, which the second rpath covers.
+# resource directory once packaged. Tauri uses the case-sensitive productName
+# as the resource subdirectory of /usr/lib in Debian packages.
 [target.aarch64-apple-darwin]
 rustflags = [
   "-C", "link-arg=-Wl,-rpath,@executable_path",
@@ -21,11 +22,13 @@ rustflags = [
 [target.x86_64-unknown-linux-gnu]
 rustflags = [
   "-C", "link-arg=-Wl,-rpath,$ORIGIN",
+  "-C", "link-arg=-Wl,-rpath,$ORIGIN/../lib/MaaCoC",
   "-C", "link-arg=-Wl,-rpath,$ORIGIN/../lib",
 ]
 
 [target.aarch64-unknown-linux-gnu]
 rustflags = [
   "-C", "link-arg=-Wl,-rpath,$ORIGIN",
+  "-C", "link-arg=-Wl,-rpath,$ORIGIN/../lib/MaaCoC",
   "-C", "link-arg=-Wl,-rpath,$ORIGIN/../lib",
 ]

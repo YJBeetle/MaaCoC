@@ -13,14 +13,21 @@ class Gate(unittest.TestCase):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
-        for os, file in [("macOS", "MaaCoC.dmg"), ("Windows", "MaaCoC.exe"), ("Linux", "MaaCoC.deb")]:
-            path = self.root / f"maacoc-{os}" / file
-            path.parent.mkdir()
-            path.write_bytes(file.encode())
+        # download-artifact keeps one directory per artifact. Uploading several
+        # globs preserves the subdirectories below their common bundle root.
+        self.dmg = self.root / "maacoc-macOS/dmg/MaaCoC_0.1.0_aarch64.dmg"
+        self.exe = self.root / "maacoc-Windows/nsis/MaaCoC_0.1.0_x64-setup.exe"
+        self.deb = self.root / "maacoc-Linux/deb/MaaCoC_0.1.0_amd64.deb"
+        self.appimage = self.root / "maacoc-Linux/appimage/MaaCoC_0.1.0_amd64.AppImage"
+        for path in (self.dmg, self.exe, self.deb, self.appimage, self.root / "maacoc-macOS/macos/MaaCoC.app/Contents/MacOS/MaaCoC"):
+            path.parent.mkdir(parents=True)
+            path.write_bytes(path.name.encode())
         self.draft = None
-        self.uploads = 0
+        self.uploads = []
         self.published = False
         self.commit = "abc"
+        self.move_on_upload = False
+        self.interrupt = False
         self.corrupt = False
         mock = patch.object(release, "gh", self.fake_gh)
         mock.start()
@@ -34,13 +41,18 @@ class Gate(unittest.TestCase):
             self.assertIn("--verify-tag", args)
             self.draft = dict(tag_name=args[2], draft=True, id=1, assets=[], body=args[args.index("--notes")+1])
         elif args[:2] == ("release", "upload"):
-            self.uploads += 1
-            files = [Path(p) for p in args[args.index("--clobber")+1:]]
-            self.draft["assets"] = [
-                dict(name=p.name, size=p.stat().st_size, digest=release.sha256(p), state="uploaded") for p in files
-            ]
-            if self.corrupt:
-                self.draft["assets"][0]["digest"] = None
+            files = [Path(p) for p in args[args.index("--clobber") + 1:]]
+            names = [p.name for p in files]
+            self.uploads.append(names)
+            assets = self.draft["assets"]
+            assets[:] = [a for a in assets if a["name"] not in names]
+            for p in files:
+                digest = None if self.corrupt and p == self.dmg else release.sha256(p)
+                assets.append(dict(name=p.name, size=p.stat().st_size, digest=digest, state="uploaded"))
+                if self.interrupt:
+                    raise RuntimeError("模拟上传中断")
+            if self.move_on_upload:
+                self.commit = "different"
         elif "--jq" in args:
             return self.commit
         else:
@@ -54,21 +66,40 @@ class Gate(unittest.TestCase):
     def test_complete_and_never_overwrite_published(self):
         self.run_gate()
         self.assertTrue(self.published)
-        self.assertEqual(len(self.draft["assets"]), 4)
-        self.assertEqual(len((self.root / "SHA256SUMS").read_text().splitlines()), 3)
+        self.assertEqual(len(self.draft["assets"]), 5)
+        self.assertIn("AppImage", self.draft["body"])
+        self.assertEqual(len((self.root / "SHA256SUMS").read_text().splitlines()), 4)
         with self.assertRaises(RuntimeError):
             self.run_gate()
-        self.assertEqual(self.uploads, 1)
+        self.assertEqual(self.uploads, [[self.dmg.name, self.exe.name, self.deb.name, self.appimage.name, "SHA256SUMS"]])
+
+    def test_linux_requires_both_formats_before_drafting(self):
+        for path in [self.appimage, self.deb]:
+            path.unlink()
+            with self.assertRaisesRegex(ValueError, "Linux"):
+                self.run_gate()
+            self.assertIsNone(self.draft)
+            path.write_bytes(b"valid")
+
+    def test_stale_tag_cannot_create_draft(self):
+        self.commit = "different"
+        with self.assertRaisesRegex(RuntimeError, "标签"):
+            self.run_gate()
+        self.assertIsNone(self.draft)
 
     def test_moved_tag_keeps_release_private(self):
-        self.commit = "different"
+        self.move_on_upload = True
         with self.assertRaisesRegex(RuntimeError, "标签"):
             self.run_gate()
         self.assertTrue(self.draft["draft"])
         self.assertFalse(self.published)
+        self.commit = "abc"
+        self.run_gate()
+        self.assertEqual(len(self.uploads), 1)
+        self.assertTrue(self.published)
 
     def test_missing_empty_duplicate(self):
-        exe = self.root / "maacoc-Windows/MaaCoC.exe"
+        exe = self.exe
         exe.unlink()
         with self.assertRaises(ValueError):
             self.run_gate()
@@ -89,9 +120,30 @@ class Gate(unittest.TestCase):
         self.corrupt = False
         with self.assertRaises(RuntimeError):
             self.run_gate("13")
-        self.assertEqual(self.uploads, 1)
+        self.assertEqual(len(self.uploads), 1)
         self.run_gate()
+        self.assertEqual(self.uploads[1], [self.dmg.name])
         self.assertTrue(self.published)
+
+    def test_resume_partial_upload_without_deleting_good_asset(self):
+        self.interrupt = True
+        with self.assertRaisesRegex(RuntimeError, "中断"):
+            self.run_gate()
+        self.assertTrue(self.draft["draft"])
+        self.interrupt = False
+        self.run_gate()
+        self.assertEqual(self.uploads[1], [self.exe.name, self.deb.name, self.appimage.name, "SHA256SUMS"])
+        self.assertTrue(self.published)
+
+    def test_reject_unexpected_draft_asset_before_upload(self):
+        self.interrupt = True
+        with self.assertRaisesRegex(RuntimeError, "中断"):
+            self.run_gate()
+        self.draft["assets"].append(dict(name="someone-elses.zip"))
+        with self.assertRaisesRegex(RuntimeError, "意外附件"):
+            self.run_gate()
+        self.assertEqual(len(self.uploads), 1)
+        self.assertFalse(self.published)
 
 
 if __name__ == "__main__":

@@ -137,25 +137,26 @@ cd app && npx tsc --noEmit
 cd app
 ./node_modules/.bin/tauri build --bundles app,dmg     # macOS
 ./node_modules/.bin/tauri build --bundles nsis        # Windows
-./node_modules/.bin/tauri build --bundles deb         # Linux
+APPIMAGE_EXTRACT_AND_RUN=1 NO_STRIP=true ./node_modules/.bin/tauri build --bundles deb,appimage   # Linux
 ../scripts/verify-bundle.sh                           # 检查包里确实带了资源和动态库
 ```
 
 产物在 `target/release/bundle/` 下按类型分目录：`macos/MaaCoC.app`、`dmg/*.dmg`、
-`nsis/*.exe`、`deb/*.deb`。
+`nsis/*.exe`、`deb/*.deb`、`appimage/*.AppImage`。
 
 构建前会自动把 `assets/` 和 MaaFramework 的运行库收集进包；可执行文件的 rpath
 同时指向自身目录和资源目录，开发和发布两种布局都能加载到库。
 
 CI（`.github/workflows/ci.yml`）在 ubuntu / windows / macos 三个平台上跑格式、
 clippy、单元测试和离线识别回归。手动运行 `.github/workflows/release.yml` 仅生成构建产物。
-推送 `v*` 标签后，三个平台全部构建并验包通过，才会统一上传 DMG、NSIS EXE、DEB 和
+打包流程从实际 DMG、NSIS、DEB、AppImage 运行 `--verify-installation`，核对本次提交、运行库、MaaTouch 文件、流水线、配卡清单和 OCR，整个过程无需连接手机。
+推送 `v*` 标签后，三个平台全部构建并验包通过，才会统一上传 DMG、NSIS EXE、DEB、AppImage 和
 `SHA256SUMS` 到草稿。核对远端附件名称、大小、SHA-256 和标签指向后再公开。
 若上传中断，在原工作流重跑失败任务可继续处理同一草稿。详情见 [0.1.0 发版计划](RELEASE.md)。
 
-> 尚未做代码签名和公证，第一次打开需要右键 → 打开绕过 Gatekeeper。
-> Linux 的 AppImage 暂时没出：runner 上没有 FUSE，`linuxdeploy` 只会报一句
-> `failed to run linuxdeploy`，先只发 `.deb`。
+macOS 使用临时签名，未经 Apple 公证。Windows 安装包未做代码签名。
+
+Linux x86_64 用户可以选择 `.deb` 或 AppImage。前者适合通过系统包管理器安装，后者下载后用 `chmod +x MaaCoC_*.AppImage` 授予执行权限即可运行。若系统无法挂载 FUSE，可按 [AppImage 文档](https://docs.appimage.org/user-guide/troubleshooting/fuse.html) 用 `./MaaCoC_*.AppImage --appimage-extract-and-run` 启动。两种方式均需要能使用已授权设备的 ADB。
 
 ## 目录
 
