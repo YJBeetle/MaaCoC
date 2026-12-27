@@ -69,6 +69,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: app/package-lock.json
+      - name: 离线验证发布完整性
+        run: python3 scripts/test_publish_release.py
       - run: npm ci
         working-directory: app
       - run: node --experimental-strip-types --test tests/*.test.ts

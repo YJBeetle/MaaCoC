@@ -77,6 +77,8 @@ cargo run --bin maacoc-engine -- patch AttackStart threshold 0.9   # 只打印 d
 
 挂机页在投放前从缓存画面识别卡牌，按从左到右的顺序显示图标、名称和读取时间。能读清数量时显示数量。回村后保留本局结果，下一局重新识别。卡牌栏显示开局建议，悬停查看理由。识别到至少 4 个气球或火箭气球和至少 3 个其他空中主力时建议气球探路。其余阵容若有可读兵种，按增益或破防法术建议出兵或法术优先。两类法术并存或证据不足时不作此建议。建议不会修改预设和自定义战术。
 
+在「配卡 → 战术 → 离线战术预览」中选择缩放前的战斗准备截图（16∶9 PNG，720p 至 4K，最大 16 MiB）。识别到「下一个」按钮后，预览会标注可见的金库、圣水库、黑油罐和红线外的候选点。边界缺口用虚线连接。方向取决于两侧可见圣水库数量差，不代表实际存量。确认雷龙数量、方向和落点间距后可逐步查看探路、清边和主攻建议。截图分析只在本机进行，不修改战术，也不点击手机。
+
 可用 `maacoc-engine replay tests/fixtures/frames` 离线试跑识别、方向判断与首张卡匹配，详见[回放说明](scripts/battle-replay/README.md)。
 
 `regress` 是防资产退化的关键工具：`tests/fixtures/frames/` 里存着真机录下的帧和
@@ -138,8 +140,10 @@ cd app
 同时指向自身目录和资源目录，开发和发布两种布局都能加载到库。
 
 CI（`.github/workflows/ci.yml`）在 ubuntu / windows / macos 三个平台上跑格式、
-clippy、单元测试和离线识别回归。发布（`.github/workflows/release.yml`）由 tag
-触发，产出 macOS `.app`/`.dmg`、Windows 安装包和 Linux `.deb`。
+clippy、单元测试和离线识别回归。手动运行 `.github/workflows/release.yml` 仅生成构建产物。
+推送 `v*` 标签后，三个平台全部构建并验包通过，才会统一上传 DMG、NSIS EXE、DEB 和
+`SHA256SUMS` 到草稿。核对远端附件名称、大小、SHA-256 和标签指向后再公开。
+若上传中断，在原工作流重跑失败任务可继续处理同一草稿。详情见 [0.1.0 发版计划](RELEASE.md)。
 
 > 尚未做代码签名和公证，第一次打开需要右键 → 打开绕过 Gatekeeper。
 > Linux 的 AppImage 暂时没出：runner 上没有 FUSE，`linuxdeploy` 只会报一句
