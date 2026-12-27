@@ -107,7 +107,7 @@ pub(crate) fn number(text: &str) -> Option<u64> {
 
 fn is_capacity_label(text: &str) -> bool {
     let label = text.trim().trim_end_matches([':', '：']).trim_end();
-    label == "最大储量" || label.eq_ignore_ascii_case("max storage")
+    label == "最大储量" || label.eq_ignore_ascii_case("max")
 }
 
 fn capacity(text: &str) -> Option<u64> {
@@ -381,6 +381,13 @@ mod tests {
             {"box":[1108,202,46,20],"score":0.99,"text":"409"}
         ]});
         assert_eq!(capacity_value(&detail), Some(500_000));
+        let mut english = detail.clone();
+        english["filtered"][0]["text"] = json!("Max:");
+        assert_eq!(capacity_value(&english), Some(500_000));
+        english["filtered"][0]["text"] = json!("Production per hour:");
+        assert_eq!(capacity_value(&english), None);
+        english["filtered"][0]["text"] = json!("In treasury:");
+        assert_eq!(capacity_value(&english), None);
         let mut missing = detail.clone();
         missing["filtered"][0]["text"] = json!("每小时产量：");
         assert_eq!(capacity_value(&missing), None);
@@ -402,20 +409,43 @@ mod tests {
         let elixir = include_bytes!("../../tests/fixtures/storage/opaque-tooltip-elixir.png");
         let cases = [
             (
+                0,
                 "StorageCollectReadGold",
                 include_bytes!("../../tests/fixtures/storage/opaque-tooltip-gold.png").as_slice(),
                 15_801_274,
                 31_000_000,
             ),
-            ("StorageCollectReadElixir", elixir.as_slice(), 11_257_415, 31_000_000),
+            (1, "StorageCollectReadElixir", elixir.as_slice(), 11_257_415, 31_000_000),
             (
+                2,
                 "StorageCollectReadDark",
                 include_bytes!("../../tests/fixtures/storage/opaque-tooltip-dark.png").as_slice(),
                 243_786,
                 500_000,
             ),
+            (
+                0,
+                "StorageCollectReadGold",
+                include_bytes!("../../tests/fixtures/storage/opaque-tooltip-en-gold.png").as_slice(),
+                3_413_354,
+                31_500_000,
+            ),
+            (
+                1,
+                "StorageCollectReadElixir",
+                include_bytes!("../../tests/fixtures/storage/opaque-tooltip-en-elixir.png").as_slice(),
+                5_729_180,
+                33_000_000,
+            ),
+            (
+                2,
+                "StorageCollectReadDark",
+                include_bytes!("../../tests/fixtures/storage/opaque-tooltip-en-dark.png").as_slice(),
+                276_522,
+                500_000,
+            ),
         ];
-        for (index, (node, frame, current, capacity)) in cases.into_iter().enumerate() {
+        for (index, node, frame, current, capacity) in cases {
             let trial = crate::trial::trial_node(
                 runner.resource(),
                 runner.tasker(),
@@ -429,8 +459,8 @@ mod tests {
             assert!(trial.hit, "{}", trial.summary());
             let reading = runner.storage_readings()[index].unwrap();
             assert_eq!(reading.current, Some(current), "{node}");
-            assert_eq!(reading.capacity, Some(capacity), "{node}");
             assert!(!reading.current_failed && !reading.capacity_failed, "{node}");
+            assert_eq!(reading.capacity, Some(capacity), "{node}");
         }
         // A gold read must not report a fresh capacity from the elixir tooltip.
         crate::trial::trial_node(
@@ -546,6 +576,7 @@ mod tests {
         assert_eq!(number("-500000"), None);
         assert_eq!(number("500-00"), None);
         assert_eq!(capacity("最大储量：500 000"), Some(500_000));
+        assert_eq!(capacity("Max: 31 500 000"), Some(31_500_000));
         assert!(number("32 000 000").unwrap() >= capacity("最大储量:31 000 000").unwrap());
     }
     #[test]
