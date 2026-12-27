@@ -149,10 +149,26 @@ fn select_device(mut devices: Vec<AdbDevice>, preferred: Option<&str>, allow_nam
     Err(format!("未找到设备 {needle}").into())
 }
 
+// MaaFramework 5.14 calls command.KillServer before reconnecting a lost
+// screenshot stream. The daemon is shared by every ADB client. Probe only
+// this transport and leave the SDK's subsequent Connect / Monitor intact.
+fn controller_config(discovered: &serde_json::Value) -> Result<String> {
+    let mut config = discovered.clone();
+    if !(config.is_null() || config.is_object()) {
+        return Err("ADB 设备配置必须是对象".into());
+    }
+    let commands = &mut config["command"];
+    if !(commands.is_null() || commands.is_object()) {
+        return Err("ADB 命令配置必须是对象".into());
+    }
+    commands["KillServer"] = serde_json::json!(["{ADB}", "-s", "{ADB_SERIAL}", "get-state"]);
+    Ok(serde_json::to_string(&config)?)
+}
+
 impl AdbConnection {
     fn connect(&self) -> Result<Controller> {
         let device = &self.device;
-        let config = serde_json::to_string(&device.config)?;
+        let config = controller_config(&device.config)?;
         let controller = AdbControllerBuilder::new(device.adb_path.to_str().ok_or("adb 路径无效")?, &device.address)
             // LongPress silently degrades to Click with AdbShell.
             .input_methods(maa_framework::sys::MaaAdbInputMethod_Maatouch as _)
@@ -813,6 +829,28 @@ mod tests {
             screencap_methods: 0,
             input_methods: 0,
             config: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn capture_recovery_probes_only_the_selected_transport() {
+        use serde_json::{json, Value};
+        for discovered in [
+            Value::Null,
+            json!({}),
+            json!({"command": null}),
+            json!({"display": 2, "command": {"KillServer": ["{ADB}", "kill-server"], "Connect": ["custom"]}}),
+        ] {
+            let config: Value = serde_json::from_str(&super::controller_config(&discovered).unwrap()).unwrap();
+            assert_eq!(
+                config["command"]["KillServer"],
+                json!(["{ADB}", "-s", "{ADB_SERIAL}", "get-state"])
+            );
+            assert_eq!(config["command"]["Connect"], discovered["command"]["Connect"]);
+            assert_eq!(config["display"], discovered["display"]);
+        }
+        for invalid in [json!("bad"), json!({"command": []})] {
+            assert!(super::controller_config(&invalid).is_err());
         }
     }
 
