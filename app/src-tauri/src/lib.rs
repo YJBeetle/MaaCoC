@@ -95,6 +95,7 @@ pub enum Phase {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub task_kind: Option<TaskKind>,
+    pub army_read_complete: bool,
     pub connection_failures: u8,
     pub metrics: metrics::MetricsSnapshot,
     pub watchdog_warning: Option<String>,
@@ -207,6 +208,7 @@ async fn recognized_cards(state: State<'_, AppState>, read_at: u64) -> Result<Ve
 struct Inner {
     cards: BattleCards,
     task: Option<TaskKind>,
+    pending_army: Option<maacoc_engine::army::ArmyPlan>,
     metrics: metrics::Metrics,
     history: history::History,
     watchdog: watchdog::Watchdog,
@@ -275,6 +277,7 @@ impl Inner {
             last_reconnect: None,
             pending_resets: HashSet::new(),
             task: None,
+            pending_army: None,
             metrics: Default::default(),
             history: Default::default(),
             watchdog: Default::default(),
@@ -285,6 +288,7 @@ impl Inner {
 
     fn started(&mut self, kind: TaskKind) {
         self.task = Some(kind);
+        self.pending_army = None;
         // Never show a previous full-storage or army success after a manual stop.
         self.detail = self
             .runner
@@ -543,10 +547,7 @@ async fn read_army<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) ->
     let cards = read_army_cards(&app)?;
     state
         .request(move |inner| {
-            let runner = inner.ready()?;
-            configure_recognition_images(runner, &inner.settings)?;
-            runner.start_read_army(&cards).map_err(|e| e.to_string())?;
-            inner.started(TaskKind::ReadArmy);
+            start_task(inner, TaskKind::ReadArmy, |runner, _| runner.start_read_army(&cards))?;
             Ok(status_of(inner))
         })
         .await
@@ -556,15 +557,13 @@ async fn read_army<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) ->
 async fn read_army_result<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> Result<Settings, String> {
     state
         .request(move |inner| {
-            if inner.detail != "已读取手机卡组" {
-                return Err("读取卡组尚未成功".into());
-            }
-            // The result is already local. A transient probe failure must not
-            // discard a completed read or force another phone operation.
-            let runner = inner.runner.as_ref().ok_or("手机已断开")?;
+            // A successful read stays local through probe failures, display
+            // warnings and failed writes. Only consume it after persistence.
             let mut next = inner.settings.clone();
-            next.army = runner.take_read_army().ok_or("没有读取结果")?;
-            persist_settings(inner, &app, next)
+            next.army = inner.pending_army.clone().ok_or("读取卡组尚未成功")?;
+            let saved = persist_settings(inner, &app, next)?;
+            inner.pending_army = None;
+            Ok(saved)
         })
         .await
 }
@@ -574,12 +573,9 @@ async fn apply_army<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -
     let cards = read_army_cards(&app)?;
     state
         .request(move |inner| {
-            let runner = inner.ready()?;
-            configure_recognition_images(runner, &inner.settings)?;
-            runner
-                .start_army(&inner.settings.army, &cards)
-                .map_err(|e| e.to_string())?;
-            inner.started(TaskKind::ApplyArmy);
+            start_task(inner, TaskKind::ApplyArmy, |runner, settings| {
+                runner.start_army(&settings.army, &cards)
+            })?;
             Ok(status_of(inner))
         })
         .await
@@ -612,14 +608,14 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
                     let recovering = runner
                         .device_address()
                         .and_then(|address| inner.pending_resets.take(address))
-                        .is_some_and(|address| runner.resume_farming_screen_reset(&address));
+                        .is_some_and(|address| runner.resume_task_screen_reset(&address));
                     inner.detail = runner.label.clone();
                     inner.phase = Phase::Ready;
                     inner.runner = Some(runner);
                     inner.last_connection_check = None;
                     if recovering {
                         inner.detail = "已重连原设备，请手动开始".into();
-                        restore_after_farming(inner);
+                        restore_after_task(inner);
                     } else if let Some(runner) = inner.runner.as_ref() {
                         inner.panel = panel_sizes(runner).unwrap_or_default();
                     }
@@ -645,32 +641,52 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
 }
 
 fn begin(inner: &mut Inner) -> Result<(), String> {
+    start_task(inner, TaskKind::Farming, |runner, settings| {
+        runner.start_farming_with_tactics(
+            &settings.entry,
+            settings.strategy,
+            settings.stop_when_full,
+            &settings.loot_filter,
+            &settings.tactics,
+        )
+    })
+}
+
+fn start_task(
+    inner: &mut Inner,
+    kind: TaskKind,
+    start: impl FnOnce(&mut Runner, &Settings) -> maacoc_engine::Result<()>,
+) -> Result<(), String> {
     inner.ready()?;
-    let entry = inner.settings.entry.clone();
     let runner = inner.runner.as_mut().ok_or("尚未连接设备")?;
     configure_recognition_images(runner, &inner.settings)?;
-    let result = runner.start_farming_with_tactics(
-        &entry,
-        inner.settings.strategy,
-        inner.settings.stop_when_full,
-        &inner.settings.loot_filter,
-        &inner.settings.tactics,
-    );
-    if result.is_ok() {
-        if let Some(physical) = inner.panel.split(" · ").next().filter(|s| !s.is_empty()) {
-            let size = maacoc_engine::DEVICE_MATCH_SIZE.replace('x', "×");
-            inner.panel = format!("{physical} · 当前 {size}");
+    if let Err(err) = start(runner, &inner.settings) {
+        // Runner already attempts rollback on a failed post. Avoid another
+        // shell request on a controller whose reset could not be confirmed.
+        if !runner.running() {
+            inner.panel = if runner.needs_task_screen_reset() {
+                String::new()
+            } else {
+                panel_sizes(runner).unwrap_or_default()
+            };
+            inner.last_reco = 0;
         }
-    } else if !runner.running() {
-        inner.panel = panel_sizes(runner).unwrap_or_default();
-    }
-    if let Err(err) = result {
         let err = err.to_string();
+        inner.task_error = err.clone();
         inner.log(|log| log.message("start_failed", &err));
         return Err(err);
     }
+    if let Some(physical) = inner.panel.split(" · ").next().filter(|s| !s.is_empty()) {
+        let size = maacoc_engine::DEVICE_MATCH_SIZE.replace('x', "×");
+        inner.panel = format!("{physical} · 当前 {size}");
+    }
+    let entry = match kind {
+        TaskKind::Farming => inner.settings.entry.clone(),
+        TaskKind::ReadArmy => "读取手机卡组".into(),
+        TaskKind::ApplyArmy => "应用卡组".into(),
+    };
     inner.log(|log| log.message("start", &entry));
-    inner.started(TaskKind::Farming);
+    inner.started(kind);
     Ok(())
 }
 
@@ -698,7 +714,7 @@ fn stop_task(inner: &mut Inner) -> Result<(), String> {
     } else {
         Phase::Idle
     };
-    restore_after_farming(inner);
+    restore_after_task(inner);
     if let Some(runner) = inner.runner.as_ref() {
         let _ = runner.tasker().clear_cache();
     }
@@ -771,16 +787,11 @@ async fn screen_size(state: State<'_, AppState>, reset: bool) -> Result<(), Stri
         .await
 }
 
-fn restore_after_farming(inner: &mut Inner) {
-    let Some(runner) = inner
-        .runner
-        .as_mut()
-        .filter(|runner| runner.needs_farming_screen_reset())
-    else {
+fn restore_after_task(inner: &mut Inner) {
+    let Some(runner) = inner.runner.as_mut().filter(|runner| runner.needs_task_screen_reset()) else {
         return;
     };
-    clear_reset_error(&mut inner.task_error);
-    let result = runner.restore_farming_screen();
+    let result = runner.restore_task_screen();
     // A failed ADB reset often means the device is offline. Do not enqueue
     // another 10s shell request on the stale controller in that case.
     inner.panel = if result.is_ok() {
@@ -788,7 +799,13 @@ fn restore_after_farming(inner: &mut Inner) {
     } else {
         String::new()
     };
+    let pending = runner.needs_task_screen_reset();
+    record_restore_result(inner, result.map_err(|err| err.to_string()), pending);
+}
+
+fn record_restore_result(inner: &mut Inner, result: Result<bool, String>, pending: bool) {
     inner.last_reco = 0;
+    clear_reset_error(&mut inner.task_error);
     if matches!(result, Ok(false)) {
         inner.detail.push_str("（已保留手机当前自定义分辨率）");
     }
@@ -796,7 +813,7 @@ fn restore_after_farming(inner: &mut Inner) {
         if !inner.task_error.is_empty() {
             inner.task_error.push('。');
         }
-        if runner.needs_farming_screen_reset() {
+        if pending {
             inner.task_error.push_str(&format!("{RESET_ERROR}{err}"));
         } else {
             inner.task_error.push_str(&format!("{REBIND_ERROR}（{err}）"));
@@ -812,6 +829,7 @@ fn status_of(inner: &Inner) -> Status {
         battles: metrics.battles,
         metrics,
         task_kind: inner.task,
+        army_read_complete: inner.pending_army.is_some(),
         connection_failures: inner.connection_failures,
         watchdog_warning: if inner.task == Some(TaskKind::Farming) {
             inner.watchdog.warning()
@@ -853,10 +871,11 @@ fn close_device(inner: &mut Inner) {
     inner.last_reconnect = None;
     inner.last_connection_check = None;
     inner.cards = Default::default();
+    inner.pending_army = None;
     if let Some(address) = inner
         .runner
         .as_ref()
-        .filter(|r| r.needs_farming_screen_reset())
+        .filter(|r| r.needs_task_screen_reset())
         .and_then(Runner::device_address)
     {
         inner.pending_resets.insert(address.to_owned());
@@ -885,7 +904,7 @@ fn connection_result_at(inner: &mut Inner, online: bool, allow_grace: bool, now:
         if inner.connection_failures != 0 {
             inner.log(|log| log.message("device_recovered", "设备连接已恢复"));
             if inner.task.is_none() {
-                restore_after_farming(inner);
+                restore_after_task(inner);
             }
         }
         inner.connection_failures = 0;
@@ -901,7 +920,7 @@ fn connection_result_at(inner: &mut Inner, online: bool, allow_grace: bool, now:
         }
         return;
     }
-    let reset = inner.runner.as_ref().is_some_and(Runner::needs_farming_screen_reset);
+    let reset = inner.runner.as_ref().is_some_and(Runner::needs_task_screen_reset);
     mark_device_disconnected(inner);
     if reset {
         inner.detail.push_str("，未能确认恢复默认分辨率，重连原设备后将重试");
@@ -1019,14 +1038,8 @@ fn tick(inner: &mut Inner) {
     drain_events(inner);
     if finished {
         finish_task(inner);
-        restore_after_farming(inner);
-        let detail = if inner.task_error.is_empty() {
-            &inner.detail
-        } else {
-            &inner.task_error
-        }
-        .clone();
-        inner.log(|log| log.message("finished", &detail));
+        restore_after_task(inner);
+        log_finished(inner);
         if let Some(runner) = inner.runner.as_ref() {
             let _ = runner.tasker().clear_cache();
         }
@@ -1048,8 +1061,19 @@ fn tick(inner: &mut Inner) {
     }
 }
 
+fn log_finished(inner: &mut Inner) {
+    let detail = if inner.task_error.is_empty() {
+        &inner.detail
+    } else {
+        &inner.task_error
+    }
+    .clone();
+    inner.log(|log| log.message("finished", &detail));
+}
+
 fn finish_task(inner: &mut Inner) {
     inner.phase = Phase::Ready;
+    let task = inner.task;
     inner.ended();
     if !inner.task_error.is_empty() {
         inner.detail = inner.task_error.clone();
@@ -1057,7 +1081,15 @@ fn finish_task(inner: &mut Inner) {
     }
     inner.detail = match inner.events.iter().rev().find(|e| e.hit && e.kind == "action").cloned() {
         Some(e) if e.node == "StorageFullStop" => "金币、圣水和黑油全部满仓，挂机刷资源已停止".into(),
-        Some(e) if e.node == "ArmyReadComplete" => "已读取手机卡组".into(),
+        Some(e) if task == Some(TaskKind::ReadArmy) && e.node == "ArmyReadComplete" && !e.error => {
+            inner.pending_army = inner.runner.as_ref().and_then(Runner::take_read_army);
+            if inner.pending_army.is_some() {
+                "已读取手机卡组".into()
+            } else {
+                inner.task_error = "读取卡组未返回结果，请重试".into();
+                inner.task_error.clone()
+            }
+        }
         Some(e) if e.node == "ArmyComplete" => "配卡完成，兵种、法术和战车数量已核对".into(),
         Some(e) if matches!(e.node.as_str(), "LootSkipLimit" | "ArmyFailed" | "ArmyReadNotReady") => {
             inner.task_error = e.focus.clone();
@@ -1075,10 +1107,26 @@ async fn read_clan_games(state: State<'_, AppState>) -> Result<maacoc_engine::cl
             if runner.running() || inner.phase != Phase::Ready {
                 return Err("请等待设备就绪后再读取竞赛".into());
             }
-            let png = runner.screencap_png().map_err(|e| e.to_string())?;
-            maacoc_engine::clan_games::read(&png, true).map_err(|e| e.to_string())
+            inner.log(|log| log.message("start", "读取部落竞赛"));
+            let runner = inner.runner.as_mut().ok_or("尚未连接设备")?;
+            let result = runner.read_clan_games(true).map_err(|e| e.to_string());
+            finish_clan_games(inner, result)
         })
         .await
+}
+
+// This synchronous operation already owns the serialized device worker.
+// It must restore before replying, without entering the async task lifecycle.
+fn finish_clan_games<T>(inner: &mut Inner, result: Result<T, String>) -> Result<T, String> {
+    inner.last_reco = 0;
+    inner.task_error = result.as_ref().err().cloned().unwrap_or_default();
+    inner.detail = match &result {
+        Ok(_) => "已读取部落竞赛".into(),
+        Err(err) => err.clone(),
+    };
+    restore_after_task(inner);
+    log_finished(inner);
+    result.map_err(|_| inner.task_error.clone())
 }
 
 #[tauri::command]
@@ -1207,6 +1255,50 @@ mod tests {
         assert_eq!(info["revision"], env!("MAACOC_REVISION"));
         assert_eq!(info["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(info["builtAt"], env!("MAACOC_BUILD_UNIX").parse::<u64>().unwrap());
+    }
+
+    #[test]
+    fn army_read_is_not_inferred_from_status_text_or_lost_on_restore() {
+        let mut inner = Inner::new(Settings::default(), String::new());
+        inner.phase = Phase::Ready;
+        inner.detail = "已读取手机卡组".into();
+        assert!(!status_of(&inner).army_read_complete);
+        inner.pending_army = Some(Default::default());
+        record_restore_result(&mut inner, Ok(false), false);
+        assert!(inner.detail.contains("自定义分辨率"));
+        assert_eq!(
+            serde_json::to_value(status_of(&inner)).unwrap()["armyReadComplete"],
+            true
+        );
+        record_restore_result(&mut inner, Err("timeout".into()), true);
+        assert!(status_of(&inner).army_read_complete);
+        assert!(inner.task_error.contains(RESET_ERROR));
+        inner.started(TaskKind::ApplyArmy);
+        assert!(!status_of(&inner).army_read_complete);
+        inner.pending_army = Some(Default::default());
+        close_device(&mut inner);
+        assert!(!status_of(&inner).army_read_complete);
+    }
+
+    #[test]
+    fn clan_read_keeps_recognition_error_across_reset_retries_without_archiving_a_battle() {
+        let mut inner = Inner::new(Settings::default(), String::new());
+        inner.phase = Phase::Ready;
+        inner.last_reco = 99;
+        let error = finish_clan_games::<()>(&mut inner, Err("未找到竞赛".into())).unwrap_err();
+        assert_eq!(error, "未找到竞赛");
+        assert_eq!(inner.last_reco, 0);
+        record_restore_result(&mut inner, Err("offline".into()), true);
+        assert_eq!(inner.task_error, format!("{error}。{RESET_ERROR}offline"));
+        record_restore_result(&mut inner, Err("rebind".into()), false);
+        assert_eq!(inner.task_error, format!("{error}。{REBIND_ERROR}（rebind）"));
+        record_restore_result(&mut inner, Ok(true), false);
+        assert_eq!(inner.task_error, error);
+        assert_eq!(finish_clan_games(&mut inner, Ok(42)).unwrap(), 42);
+        assert!(inner.task_error.is_empty());
+        assert_eq!(inner.phase, Phase::Ready);
+        assert!(inner.task.is_none());
+        assert!(inner.history.list().unwrap().is_empty());
     }
 
     #[test]

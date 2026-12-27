@@ -37,6 +37,7 @@ export class ArmyPage {
   private catalogCards: ArmyCard[] | null = null;
   private selectedCards: ArmyCard[] | null = null;
   private busy = false;
+  private readingClans = false;
   private pending: "apply" | "read" | "stop" | null = null;
   private phone: { army: ArmyPlan; device: string | null; time: string } | null = null;
   private comparison = el("span", { class: "army-comparison", role: "status" });
@@ -121,7 +122,7 @@ export class ArmyPage {
   }
 
   private async request(operation: "read" | "apply" | "stop", action: () => Promise<void>) {
-    if (this.pending || this.saving || (operation !== "stop" && this.busy)) return;
+    if (this.pending || this.saving || this.readingClans || (operation !== "stop" && this.busy)) return;
     this.pending = operation;
     this.error.textContent = "";
     if (operation === "apply") this.phone = null;
@@ -131,11 +132,12 @@ export class ArmyPage {
     finally { this.pending = null; this.updateControls(); }
   }
 
-  render(state: { settings: Settings; cards: ArmyCard[]; status: Status; frame?: Frame | null }) {
+  render(state: { settings: Settings; cards: ArmyCard[]; status: Status; frame?: Frame | null; readingClans: boolean }) {
     this.settings = state.settings; this.cards = state.cards; this.status = state.status;
     if ("frame" in state) this.frame = state.frame ?? null;
     if (state.status.phase === "idle" || this.phone && state.settings.preferredDevice !== this.phone.device) this.clearPhoneArmy();
     this.busy = state.status.phase === "running";
+    this.readingClans = state.readingClans;
     this.tactics.render(this.settings, this.cards, this.busy || this.saving || !!this.pending, this.frame);
     this.updateCatalog();
     this.updateSelection();
@@ -175,7 +177,10 @@ export class ArmyPage {
     this.saving = true; this.updateControls();
     try { await this.persist(next); this.error.textContent = ""; return true; }
     catch (err) { this.error.textContent = String(err); return false; }
-    finally { this.saving = false; this.render({ settings: this.settings, cards: this.cards, status: this.status }); }
+    finally {
+      this.saving = false;
+      this.render({ settings: this.settings, cards: this.cards, status: this.status, readingClans: this.readingClans });
+    }
   }
 
   private updateCatalog() {
@@ -260,8 +265,9 @@ export class ArmyPage {
       control.host.classList.toggle("selected", count > 0);
     }
     const overLimit = GROUPS.some(([group, , max]) => this.settings.army.entries.filter(entry => this.cards.find(card => card.id === entry.id)?.group === group).length > max);
-    this.apply.toggleAttribute("disabled", locked || this.status?.phase !== "ready" || !this.settings.army.entries.length || overLimit);
-    this.read.toggleAttribute("disabled", locked || this.status?.phase !== "ready");
+    const phoneLocked = locked || this.readingClans || this.status?.phase !== "ready";
+    this.apply.toggleAttribute("disabled", phoneLocked || !this.settings.army.entries.length || overLimit);
+    this.read.toggleAttribute("disabled", phoneLocked);
     this.clear.toggleAttribute("disabled", locked || !this.settings.army.entries.length);
     this.plans.render(this.settings, this.cards, locked);
     this.sharing.render(this.settings, this.cards, locked);
@@ -270,6 +276,12 @@ export class ArmyPage {
     this.stop.hidden = !editingPhone;
     this.stop.toggleAttribute("disabled", !!this.pending);
     this.stop.textContent = this.pending === "stop" ? "正在停止…" : reading ? "停止读取" : "停止配卡";
-    this.hint.textContent = reading ? "正在读取手机卡组，成功后将替换本地草稿。" : applying ? "正在核对并应用卡组，请勿操作游戏。" : this.busy ? "挂机中，停止挂机后可编辑卡组。" : overLimit ? "卡牌种类超出上方限制，请先减少种类。" : this.status?.phase !== "ready" ? "连接设备后可读取或应用卡组。" : "读取会替换草稿。应用前核对容量，再替换手机上的兵种、法术和战车。";
+    this.hint.textContent = reading ? "正在读取手机卡组，成功后将替换本地草稿。"
+      : applying ? "正在核对并应用卡组，请勿操作游戏。"
+      : this.readingClans ? "正在读取竞赛，结束后可读写手机卡组。"
+      : this.busy ? "挂机中，停止挂机后可编辑卡组。"
+      : overLimit ? "卡牌种类超出上方限制，请先减少种类。"
+      : this.status?.phase !== "ready" ? "连接设备后可读取或应用卡组。"
+      : "读写时临时设为 1080×1920，结束后恢复。读取会替换草稿，应用会核对容量并替换手机上的兵种、法术和战车。";
   }
 }

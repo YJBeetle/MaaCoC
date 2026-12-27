@@ -37,7 +37,7 @@ pub struct Runner {
     loot_reading: crate::loot::LootReading,
     placement: crate::adaptive::Latest,
     adb: Option<AdbConnection>,
-    farming_screen: bool,
+    task_screen: bool,
     screen_geometry_stale: bool,
 }
 
@@ -282,8 +282,8 @@ impl Drop for Runner {
             let _ = self.tasker.post_stop();
         }
         if self.await_idle(Duration::from_secs(15)) {
-            if self.farming_screen && self.device_online() {
-                if let Err(err) = self.reset_farming_screen() {
+            if self.task_screen && self.device_online() {
+                if let Err(err) = self.reset_task_screen() {
                     eprintln!("恢复默认分辨率失败: {err}");
                 }
             }
@@ -376,7 +376,7 @@ impl Runner {
             placement,
             storage_capacity,
             adb: None,
-            farming_screen: false,
+            task_screen: false,
             screen_geometry_stale: false,
         }
     }
@@ -452,42 +452,33 @@ impl Runner {
         self.start_with_strategy(entry, crate::Strategy::default())
     }
 
-    pub fn start_read_army(&self, cards: &[crate::army::ArmyCard]) -> Result<()> {
-        self.check_screen_geometry()?;
-        if self.running() {
-            return Err("请先停止正在运行的流程".into());
-        }
+    pub fn start_read_army(&mut self, cards: &[crate::army::ArmyCard]) -> Result<()> {
+        self.ensure_idle()?;
         *self.army_read.lock().map_err(|_| "读取状态不可用")? = None;
-        self.bus.restart();
-        self.tasker
-            .post_task("ArmyApply", &crate::army::read_pipeline(cards).to_string())?;
-        Ok(())
+        self.post_automation("ArmyApply", &crate::army::read_pipeline(cards))
     }
 
     pub fn take_read_army(&self) -> Option<crate::army::ArmyPlan> {
         self.army_read.lock().ok()?.take()
     }
 
-    pub fn start_army(&self, plan: &crate::army::ArmyPlan, cards: &[crate::army::ArmyCard]) -> Result<()> {
-        self.check_screen_geometry()?;
-        if self.running() {
-            return Err("请先停止挂机再配卡".into());
-        }
-        let pipeline = crate::army::pipeline(plan, cards)?;
-        self.bus.restart();
-        self.tasker.post_task("ArmyApply", &pipeline.to_string())?;
-        Ok(())
+    pub fn start_army(&mut self, plan: &crate::army::ArmyPlan, cards: &[crate::army::ArmyCard]) -> Result<()> {
+        self.ensure_idle()?;
+        self.post_automation("ArmyApply", &crate::army::pipeline(plan, cards)?)
     }
 
-    pub fn verify_army(&self, plan: &crate::army::ArmyPlan, cards: &[crate::army::ArmyCard]) -> Result<()> {
-        self.check_screen_geometry()?;
-        if self.running() {
-            return Err("请先停止挂机再配卡".into());
-        }
-        let pipeline = crate::army::verification_pipeline(plan, cards)?;
-        self.bus.restart();
-        self.tasker.post_task("ArmyApply", &pipeline.to_string())?;
-        Ok(())
+    pub fn verify_army(&mut self, plan: &crate::army::ArmyPlan, cards: &[crate::army::ArmyCard]) -> Result<()> {
+        self.ensure_idle()?;
+        self.post_automation("ArmyApply", &crate::army::verification_pipeline(plan, cards)?)
+    }
+
+    /// One synchronous capture, with the same screen ownership as a pipeline.
+    /// The caller reports restoration separately on both success and failure.
+    pub fn read_clan_games(&mut self, include_icons: bool) -> Result<crate::clan_games::Report> {
+        self.ensure_idle()?;
+        self.prepare_task_screen()?;
+        let png = self.screencap_png()?;
+        crate::clan_games::read(&png, include_icons)
     }
 
     pub fn start_with_strategy(&mut self, entry: &str, strategy: crate::Strategy) -> Result<()> {
@@ -522,27 +513,42 @@ impl Runner {
         loot: &crate::loot::LootFilter,
         tactics: &crate::tactics::Tactics,
     ) -> Result<()> {
+        self.ensure_idle()?;
+        loot.validate()?;
+        let mut pipeline = strategy.farming_pipeline(stop_when_full, loot, tactics)?;
+        self.storage_capacity.reset();
+        *self.loot_reading.lock().unwrap() = None;
+        *self.placement.lock().unwrap() = None;
+        // The Rust runner owns display preparation even for custom entries.
+        pipeline["SetScreen"] = serde_json::json!({ "action": "DoNothing" });
+        self.post_automation(entry, &pipeline)
+    }
+
+    fn ensure_idle(&self) -> Result<()> {
         if !self.inited() {
             return Err("Tasker 未初始化（资源或控制器未绑定）".into());
         }
         if self.running() {
             return Err("请先停止正在运行的流程".into());
         }
-        loot.validate()?;
-        let mut pipeline = strategy.farming_pipeline(stop_when_full, loot, tactics)?;
-        self.storage_capacity.reset();
-        *self.loot_reading.lock().unwrap() = None;
-        *self.placement.lock().unwrap() = None;
-        self.bus.restart();
-        // The legacy C++ host still uses SetScreen; Rust prepares the controller
-        // before posting any task, including runs that start at a custom node.
-        pipeline["SetScreen"] = serde_json::json!({ "action": "DoNothing" });
-        self.farming_screen = self.adb.is_some();
-        if self.farming_screen {
+        Ok(())
+    }
+
+    // Called only after validating the requested operation. Do not change the
+    // screen for discovery, idle previews, offline trials or invalid plans.
+    fn prepare_task_screen(&mut self) -> Result<()> {
+        if self.adb.is_some() {
+            self.task_screen = true;
             if let Err(err) = self.set_screen_size(false) {
-                return Err(self.farming_start_error(err));
+                return Err(self.task_start_error(err));
             }
         }
+        Ok(())
+    }
+
+    fn post_automation(&mut self, entry: &str, pipeline: &serde_json::Value) -> Result<()> {
+        self.prepare_task_screen()?;
+        self.bus.restart();
         // Never wait on the returned job: the battle loop is a resident task.
         let posted = self
             .tasker
@@ -556,15 +562,15 @@ impl Runner {
                 }
             });
         if let Err(err) = posted {
-            return Err(self.farming_start_error(err));
+            return Err(self.task_start_error(err));
         }
         Ok(())
     }
 
-    fn farming_start_error(&mut self, err: crate::Error) -> crate::Error {
-        match self.restore_farming_screen() {
+    fn task_start_error(&mut self, err: crate::Error) -> crate::Error {
+        match self.restore_task_screen() {
             Ok(_) => err,
-            Err(restore) if !self.farming_screen => {
+            Err(restore) if !self.task_screen => {
                 format!("{err}。已核实分辨率，控制通道重连失败，请重新连接设备（{restore}）").into()
             }
             Err(restore) => format!("{err}。恢复默认分辨率失败: {restore}").into(),
@@ -694,26 +700,26 @@ impl Runner {
     pub fn set_screen_size(&mut self, reset: bool) -> Result<()> {
         self.change_screen_size(reset)?;
         if reset {
-            self.farming_screen = false;
+            self.task_screen = false;
         }
         self.refresh_screen_geometry()
     }
 
-    pub fn needs_farming_screen_reset(&self) -> bool {
-        self.farming_screen
+    pub fn needs_task_screen_reset(&self) -> bool {
+        self.task_screen
     }
 
     /// Hand a pending reset to a newly connected runner for exactly the same
     /// device. The reset itself rechecks ownership of the 1080×1920 override.
-    pub fn resume_farming_screen_reset(&mut self, address: &str) -> bool {
+    pub fn resume_task_screen_reset(&mut self, address: &str) -> bool {
         if self.running() || self.device_address() != Some(address) {
             return false;
         }
-        self.farming_screen = true;
+        self.task_screen = true;
         true
     }
 
-    fn reset_farming_screen(&mut self) -> Result<bool> {
+    fn reset_task_screen(&mut self) -> Result<bool> {
         if self.running() {
             return Err("任务仍在进行，暂不能恢复分辨率".into());
         }
@@ -724,18 +730,18 @@ impl Runner {
             self.change_screen_size(true)?;
             true
         };
-        self.farming_screen = false;
+        self.task_screen = false;
         Ok(restored)
     }
 
-    /// Restore stock geometry after a farming task has finished, and keep
+    /// Restore stock geometry after a device task has finished, and keep
     /// the connection ready for preview and the next task. Returns false if no
     /// reset was pending or a different override has superseded our own.
-    pub fn restore_farming_screen(&mut self) -> Result<bool> {
-        if !self.farming_screen {
+    pub fn restore_task_screen(&mut self) -> Result<bool> {
+        if !self.task_screen {
             return Ok(false);
         }
-        let restored = self.reset_farming_screen()?;
+        let restored = self.reset_task_screen()?;
         self.refresh_screen_geometry()?;
         Ok(restored)
     }
@@ -768,7 +774,7 @@ impl Runner {
         self.bus.ignored()
     }
 
-    /// Whether the device is showing a landscape frame. A 20:9 phone legitimately
+    /// Idle preview only. A 20:9 phone legitimately
     /// reports 1600x720, so this must not be an equality test against the 16:9
     /// size the assets were cropped on — only portrait means the game is not on
     /// screen at all (launcher, a crashed app) and nothing can match.
@@ -961,12 +967,12 @@ echo 'Override size: 1080x2400'
             device: target,
             agent: Default::default(),
         });
-        assert!(!runner.resume_farming_screen_reset("192.0.2.2:5555"));
-        assert!(!runner.needs_farming_screen_reset());
-        assert!(runner.resume_farming_screen_reset("192.0.2.1:5555"));
-        assert!(runner.needs_farming_screen_reset());
-        assert!(!runner.reset_farming_screen().unwrap());
-        assert!(!runner.needs_farming_screen_reset());
+        assert!(!runner.resume_task_screen_reset("192.0.2.2:5555"));
+        assert!(!runner.needs_task_screen_reset());
+        assert!(runner.resume_task_screen_reset("192.0.2.1:5555"));
+        assert!(runner.needs_task_screen_reset());
+        assert!(!runner.reset_task_screen().unwrap());
+        assert!(!runner.needs_task_screen_reset());
         assert_eq!(
             std::fs::read_to_string(&trace).unwrap(),
             "-s 192.0.2.1:5555 shell wm size\n"

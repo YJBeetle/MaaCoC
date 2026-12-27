@@ -18,7 +18,9 @@ MaaCoC is a desktop companion for **Clash of Clans** on Android. It uses [MaaFra
 
 1. Install [Android Platform Tools](https://developer.android.com/tools/releases/platform-tools). Connect an Android phone or emulator, authorize debugging and check that `adb devices` shows it as `device`.
 2. Prepare an army in the game. In MaaCoC, choose your device under **设置 → 设备** (Settings → Device), then click **未连接** in the top right to connect.
-3. Open **挂机** and click **开始刷资源** to start farming. Click **停止刷资源** to stop. MaaCoC temporarily switches the device to 1080 × 1920 and tries to restore its default resolution afterwards.
+3. Open **挂机** and click **开始刷资源** to start farming. Click **停止刷资源** to stop.
+
+All device tasks in the current source use 1080 × 1920. MaaCoC switches the display before farming, reading or applying an army, or checking Clan Games. It tries to restore the default resolution when the task ends. Connecting and previewing alone leave the display unchanged.
 
 MaaCoC's desktop interface is in Chinese. We tested storage checks, reloading after inactivity and collecting the Star Bonus with the game set to English and Simplified Chinese. Some event dialogs may still need your input.
 

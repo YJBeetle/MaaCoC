@@ -169,9 +169,19 @@ export function createMockApi(): EngineApi {
     async recognizedCards() { return status.recognizedCards ?? []; },
     async analyzeBattle() { throw new Error("请在桌面客户端中分析截图。"); },
     async armyCards() { return cards; },
-    async readArmy() { settings = { ...settings, army: structuredClone(sampleArmy) }; status = { ...status, phase: "ready", detail: "已读取手机卡组" }; return status; },
-    async readArmyResult() { return settings; },
-    async applyArmy() { status = { ...status, phase: "ready", detail: "配卡完成" }; return status; },
+    async readArmy() {
+      const resetFailed = new URLSearchParams(location.search).get("army") === "reset-error";
+      status = { ...status, phase: "ready", armyReadComplete: true,
+        detail: resetFailed ? "已读取手机卡组，恢复默认分辨率失败" : "已读取手机卡组" };
+      return status;
+    },
+    async readArmyResult() {
+      if (!status.armyReadComplete) throw new Error("没有可用的读卡结果");
+      status = { ...status, armyReadComplete: false };
+      settings = { ...settings, army: structuredClone(sampleArmy) };
+      return settings;
+    },
+    async applyArmy() { status = { ...status, phase: "ready", armyReadComplete: false, detail: "配卡完成" }; return status; },
     async nodes() {
       return ["Main", "AttackLoop", "Launch"];
     },
@@ -189,6 +199,7 @@ export function createMockApi(): EngineApi {
       status = {
         ...status,
         phase: settings.autoStart ? "running" : "ready",
+        armyReadComplete: false,
         placement: settings.autoStart ? samplePlacement() : null,
         detail: "界面预览 · 模拟设备",
         panel: "物理 1080×2400 · 当前 1080×1920",
@@ -208,7 +219,7 @@ export function createMockApi(): EngineApi {
       // Exercise feedback during a slow native command without touching a phone.
       if (new URLSearchParams(location.search).get("slowRun") === "1") await new Promise(resolve => setTimeout(resolve, 8000));
       if (new URLSearchParams(location.search).get("startError") === "1") throw new Error("模拟启动失败，请重试");
-      status = { ...status, phase: "running", taskKind: "farming", placement: samplePlacement() };
+      status = { ...status, phase: "running", taskKind: "farming", armyReadComplete: false, placement: samplePlacement() };
       cursor = 0;
       clock = 0;
       return status;

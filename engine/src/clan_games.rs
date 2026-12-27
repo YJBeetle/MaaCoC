@@ -6,6 +6,9 @@ use maa_framework::buffer::MaaImageBuffer;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) const WIDTH: usize = crate::MATCH_SIZE.0 as usize;
+pub(crate) const HEIGHT: usize = crate::MATCH_SIZE.1 as usize;
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Task {
@@ -100,13 +103,13 @@ fn rank(task: &Task) -> Option<(u32, u8)> {
     Some((task.score, u8::from(task.task_type != "DestroyBuilding")))
 }
 
-fn portrait(frame: &[u8], width: usize, rect: [i32; 4]) -> Option<String> {
+fn portrait(frame: &[u8], rect: [i32; 4]) -> Option<String> {
     // Expose only the icon, never the player's name or full screenshot.
     let x = usize::try_from(rect[0]).ok()? + 12;
     let y = usize::try_from(rect[1]).ok()? + 10;
     let mut pixels = Vec::with_capacity(108 * 108 * 3);
     for row in y..y + 108 {
-        let start = (row * width + x) * 3;
+        let start = (row * WIDTH + x) * 3;
         pixels.extend_from_slice(frame.get(start..start + 108 * 3)?);
     }
     let mut image = MaaImageBuffer::new().ok()?;
@@ -115,20 +118,22 @@ fn portrait(frame: &[u8], width: usize, rect: [i32; 4]) -> Option<String> {
 }
 
 pub fn read(png: &[u8], include_icons: bool) -> crate::Result<Report> {
-    let (w, h) = crate::frames::png_size(png);
-    if w <= h || w > 5120 || !(720..=2160).contains(&h) {
-        return Err("请在横屏游戏中打开部落竞赛的挑战页".into());
+    // A raw screenshot of the configured phone or the same frame from Maa.
+    let size = crate::frames::png_size(png);
+    if size != crate::MATCH_SIZE && size != (1920, 1080) {
+        return Err("请在 1080×1920 的设备上横屏打开部落竞赛，识别画面应为 1280×720".into());
     }
     let mut image = MaaImageBuffer::new()?;
     image.set_encoded(png)?;
-    if h != 720 {
-        image.resize(0, 720)?;
+    if size != crate::MATCH_SIZE {
+        image.resize(0, HEIGHT as i32)?;
     }
-    let width = image.width() as usize;
+    if image.width() as usize != WIDTH || image.height() as usize != HEIGHT || image.channels() != 3 {
+        return Err("竞赛截图尺寸或颜色格式异常".into());
+    }
     let frame = image.raw_data().ok_or("无法读取竞赛截图")?;
-    let tiles = clan_board::detect(frame, width, image.height() as usize)
-        .ok_or("未找到完整的挑战卡片，请打开「部落竞赛 → 挑战」并关闭遮挡窗口")?;
-    let summary = clan_counters::summary(frame, width);
+    let tiles = clan_board::detect(frame).ok_or("未找到完整的挑战卡片，请打开「部落竞赛 → 挑战」并关闭遮挡窗口")?;
+    let summary = clan_counters::summary(frame);
     let catalog = catalog()?;
     let mut tasks = Vec::with_capacity(tiles.len());
     let mut candidates = Vec::new();
@@ -136,8 +141,8 @@ pub fn read(png: &[u8], include_icons: bool) -> crate::Result<Report> {
     let active = tiles.iter().any(|t| t.active);
     let selectable = tiles.iter().any(|t| t.available);
     for (index, tile) in tiles.iter().enumerate() {
-        let (points, progress) = clan_counters::counter(frame, width, tile.rect, tile.active);
-        let symbol = clan_icons::identify(frame, width, tile.rect, points);
+        let (points, progress) = clan_counters::counter(frame, tile.rect, tile.active);
+        let symbol = clan_icons::identify(frame, tile.rect, points);
         let entry = symbol
             .as_deref()
             .and_then(|key| resolve(&catalog, key, points, tile.active, progress.as_deref()));
@@ -151,7 +156,7 @@ pub fn read(png: &[u8], include_icons: bool) -> crate::Result<Report> {
             recommended: false,
             reason: String::new(),
             icon: if include_icons {
-                portrait(frame, width, tile.rect)
+                portrait(frame, tile.rect)
             } else {
                 None
             },
@@ -253,10 +258,30 @@ mod tests {
     }
 
     #[test]
+    fn accepts_only_the_automation_layout() -> crate::Result<()> {
+        let mut raw = MaaImageBuffer::new()?;
+        assert_eq!(crate::frames::png_size(TOP), (1920, 1080));
+        raw.set_encoded(TOP)?;
+        raw.resize(WIDTH as i32, HEIGHT as i32)?;
+        let scaled = read(&raw.to_vec().unwrap(), false)?;
+        assert_eq!(scaled.tasks.len(), 8);
+        assert_eq!(scaled.personal, Some(6200));
+        assert!(scaled.tasks[7].recommended);
+        for (w, h) in [(1600, 720), (1080, 1920), (1024, 576)] {
+            raw.resize(w, h)?;
+            assert!(read(&raw.to_vec().unwrap(), false)
+                .unwrap_err()
+                .to_string()
+                .contains("1080×1920"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn both_halves_of_the_real_board_recommend_the_same_ordinary_attack() -> crate::Result<()> {
         let mut goals = HashSet::new();
         for (png, time, scores, best) in [
-            (TOP, 676, [200, 200, 150, 300, 200, 300, 300, 600], 7),
+            (TOP, 650, [200, 200, 150, 300, 200, 300, 300, 600], 7),
             (BOTTOM, 679, [200, 300, 300, 600, 200, 600, 300, 300], 3),
         ] {
             let report = read(png, true)?;

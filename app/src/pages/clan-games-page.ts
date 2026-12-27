@@ -77,7 +77,7 @@ export class ClanGamesPage {
       await pending;
       this.render();
     });
-    toolbar.append(el("p", { text: "仅识别当前画面，不会接取或刷新挑战，也不消耗宝石。" }), this.stamp, this.read);
+    toolbar.append(el("p", { text: "读取时临时切换到 1080×1920，读完恢复。不接取或刷新挑战，不消耗宝石。" }), this.stamp, this.read);
     this.element.append(toolbar, this.notice, this.body);
   }
 

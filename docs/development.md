@@ -93,12 +93,13 @@ diff -qr assets/image/Cards "$OUT/image/Cards"
 
 ## 真机 CLI
 
-使用已授权的 ADB 设备。先停止并断开桌面端控制器，通过 `devices` 查到地址后替换下面的 `SERIAL`。配卡检查会在手机上导航。执行 `run` 会实际出击，开始时切换到 1080×1920，结束时尝试恢复默认分辨率。
+使用已授权的 ADB 设备。先停止并断开桌面端控制器，通过 `devices` 查到地址后替换下面的 `SERIAL`。配卡检查会在手机上导航，`run` 会实际出击。所有设备任务都在开始时确认 1080×1920，结束时尝试恢复默认分辨率。单独执行 `snap` 或离线回放不会调整手机。读取竞赛前先打开游戏中的挑战页。
 
 ```bash
 cargo run --bin maacoc-engine -- devices
 SERIAL='替换为设备序列号或地址'
 cargo run --bin maacoc-engine -- snap var/frame.png --device "$SERIAL"
+cargo run --bin maacoc-engine -- clan-games --device "$SERIAL"
 cargo run --bin maacoc-engine -- army-read --device "$SERIAL" > var/army.json
 cargo run --bin maacoc-engine -- army var/army.json --verify-only --device "$SERIAL"
 cargo run --bin maacoc-engine -- run --device "$SERIAL" --minutes 10 --strategy units-first --record var/frames
@@ -108,7 +109,7 @@ cargo run --bin maacoc-engine -- run --device "$SERIAL" --minutes 10 --strategy 
 
 `army` 去掉 `--verify-only` 会替换部队、法术和战车，未配置的类别会清空。配置格式为 `{"entries":[{"id":"Unit/13_ElectroDragon","count":11}]}`，ID 见 [army.json](../assets/army.json)。
 
-`run` 支持 `spells-first`、`units-first`、`left-spread` 和 `air-probe`。策略覆盖逻辑见 [strategy.rs](../engine/src/strategy.rs)，镜头和分散投放参数见 [left-spread.json](../assets/pipeline/left-spread.json)。可追加 `--loot loot.json`、`--tactics tactics.json`，或用 `--keep-farming` 关闭满仓检查。以下是一个最小的战术文件。
+`run` 支持 `spells-first`、`units-first`、`left-spread`、`air-probe` 和试验预设 `smart-spread`。策略覆盖逻辑见 [strategy.rs](../engine/src/strategy.rs)，镜头和分散投放参数见 [left-spread.json](../assets/pipeline/left-spread.json)。可追加 `--loot loot.json`、`--tactics tactics.json`，或用 `--keep-farming` 关闭满仓检查。以下是一个最小的战术文件。
 
 ```json
 {"enabled":true,"prepareCamera":true,"steps":[{"card":"Unit/0_Barbarian","count":5,"x":150,"y":310,"delayMs":0,"intervalMs":150}]}

@@ -55,6 +55,7 @@ const state = {
   pollError: "",
   frameError: "",
   autoConnect: false,
+  readingClans: false,
 };
 
 async function loadApi(): Promise<EngineApi> {
@@ -127,7 +128,12 @@ const runPage = new RunPage({ toggleRun, changeScreenSize });
 let armyAction: "read" | "apply" | null = null;
 let armyStarting = false;
 let linking = false;
+let sizeBusy = false;
 let generation = 0;
+
+function phoneBusy() {
+  return linking || sizeBusy || armyStarting || state.readingClans;
+}
 
 function save(next: SettingsPatch) {
   return writes.enqueue(async () => {
@@ -141,7 +147,7 @@ function save(next: SettingsPatch) {
 }
 
 async function operateArmy(action: "read" | "apply") {
-  if (armyAction || state.runAction || linking || sizeBusy || state.status.phase !== "ready") return;
+  if (armyAction || state.runAction || phoneBusy() || state.status.phase !== "ready") return;
   try {
     state.error = state.runError = "";
     armyStarting = true;
@@ -159,7 +165,18 @@ async function operateArmy(action: "read" | "apply") {
 }
 
 const armyPage = new ArmyPage(save, () => operateArmy("apply"), toggleRun, () => operateArmy("read"), dataUrl => api.analyzeBattle(dataUrl));
-const clanPage = new ClanGamesPage(() => api.readClanGames());
+const clanPage = new ClanGamesPage(async () => {
+  // The synchronous capture temporarily owns the phone without entering "running".
+  state.readingClans = true;
+  generation++;
+  try {
+    render();
+    return await api.readClanGames();
+  } finally {
+    state.readingClans = false;
+    render();
+  }
+});
 const statsPage = new StatsPage();
 const settingsPage = new SettingsPage(persist, {
   refreshDevices, changeScreenSize,
@@ -238,7 +255,7 @@ async function refreshDevices() {
 }
 
 async function connect() {
-  if (linking || sizeBusy || armyStarting) return;
+  if (phoneBusy()) return;
   linking = true;
   generation++;
   state.error = state.runError = "";
@@ -258,7 +275,7 @@ async function connect() {
 }
 
 async function disconnectNow() {
-  if (linking || armyStarting || state.status.phase === "running") return;
+  if (phoneBusy() || state.status.phase === "running") return;
   linking = true;
   generation++;
   state.error = state.runError = "";
@@ -275,14 +292,9 @@ async function disconnectNow() {
   }
 }
 
-let sizeBusy = false;
-
-/** `wm size` over the framework's own adb channel. Both directions live here
-    because the phone has to be told twice a session at most. The command
-    re-reads the panel afterwards, so a status poll picks up the new size and
-    the stage badge updates itself. */
+/** Manual overrides share the same device as the automatic resolution changes. */
 async function changeScreenSize(reset: boolean) {
-  if (state.status.phase !== "ready" || state.status.connectionFailures || state.runAction || linking || armyStarting || sizeBusy) return;
+  if (state.status.phase !== "ready" || state.status.connectionFailures || state.runAction || phoneBusy()) return;
   state.error = "";
   generation++;
   sizeBusy = true;
@@ -306,11 +318,11 @@ function renderConnection() {
   ui.link.classList.toggle("linked", connected && !linking);
   ui.link.title = phase === "running" ? "停止当前任务后可断开设备" : "";
   setLabel(ui.link, "action", connected ? "断开连接" : "连接设备");
-  ui.link.toggleAttribute("disabled", linking || sizeBusy || phase === "running" || phase === "connecting" || state.runAction !== null);
+  ui.link.toggleAttribute("disabled", phoneBusy() || phase === "running" || phase === "connecting" || state.runAction !== null);
 }
 
 async function toggleRun() {
-  if (state.runAction || sizeBusy || linking || armyStarting) return;
+  if (state.runAction || phoneBusy()) return;
   const stopping = state.status.phase === "running";
   if (!stopping && (state.status.phase !== "ready" || armyAction)) return;
   state.error = "";
@@ -390,7 +402,7 @@ function render() {
     ? `${formatUptime(state.status.uptimeMs)} · ${runStage(state.status, state.events)}`
     : connected ? device?.label || state.settings.preferredDevice : "";
   const result = (phase === "ready" && detail !== device?.label && detail !== state.settings.preferredDevice) || phase === "idle" ? detail : "";
-  ui.meta.textContent = problem ? "" : result || summary || "";
+  ui.meta.textContent = problem ? "" : state.readingClans ? "正在读取部落竞赛…" : result || summary || "";
   if (ui.meta.title !== ui.meta.textContent) ui.meta.title = ui.meta.textContent;
 
   renderConnection();
@@ -400,7 +412,7 @@ function render() {
 
   if (probing) probeLayout();
   if (state.page === "run") {
-    runPage.render({ ...state, sizeBusy: sizeBusy || linking || armyStarting });
+    runPage.render({ ...state, sizeBusy: phoneBusy() });
   } else if (state.page === "army") {
     armyPage.render(state);
   } else if (state.page === "clan") {
@@ -434,7 +446,7 @@ async function requestFrame() {
 }
 
 async function tick() {
-  if (tickInFlight || linking || armyStarting || sizeBusy || state.runAction) return;
+  if (tickInFlight || phoneBusy() || state.runAction) return;
   const current = generation;
   tickInFlight = true;
   try {
@@ -475,7 +487,7 @@ async function tick() {
     if (armyAction && status.phase === "ready") {
       const action = armyAction;
       armyAction = null;
-      if (action === "read" && status.detail === "已读取手机卡组") {
+      if (action === "read" && status.armyReadComplete) {
         await writes.enqueue(async () => {
           state.settings = await api.readArmyResult();
           armyPage.recordPhoneArmy(state.settings.army, state.settings.preferredDevice);

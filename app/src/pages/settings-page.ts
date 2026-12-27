@@ -18,6 +18,7 @@ interface SettingsPageState {
   paths: Paths;
   buildInfo: { version: string; revision: string; builtAt: number } | null;
   sizeBusy: boolean;
+  readingClans: boolean;
   linking: boolean;
   runAction: "starting" | "stopping" | null;
   settings: Settings;
@@ -220,11 +221,13 @@ export class SettingsPage {
     this.element.querySelector("#f-device")!.classList.toggle("device-offline", offline);
     this.refresh.toggleAttribute("disabled", this.refreshing || state.linking || phase === "connecting");
 
-    const disabled = phase !== "ready" || state.sizeBusy || state.linking || !!state.runAction;
+    const disabled = phase !== "ready" || state.sizeBusy || state.readingClans || state.linking || !!state.runAction;
     this.setSize.toggleAttribute("disabled", disabled);
     this.resetSize.toggleAttribute("disabled", disabled);
     const size = panel || (connected ? "暂未读取分辨率" : "连接设备后可调整");
-    this.fieldOf("f-size", "设备分辨率", state.sizeBusy ? "正在调整分辨率…" : size + "。挂机时自动设为 1080×1920，结束后恢复默认。");
+    this.fieldOf("f-size", "设备分辨率", state.sizeBusy ? "正在调整分辨率…"
+      : state.readingClans ? "正在读取竞赛，读完恢复默认分辨率。"
+      : size + "。挂机、读写卡组和读取竞赛时自动设为 1080×1920，按 1280×720 识别，结束后恢复默认。");
     this.syncSwitch("f-autostart", "连接后自动开始挂机", "启用后，成功连接设备就开始刷资源。",
       state.settings.autoStart, value => void this.persist({ autoStart: value }));
   }

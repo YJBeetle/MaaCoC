@@ -104,6 +104,8 @@ export interface Status {
   cardsReadAt?: number | null;
   metrics?: MetricsSnapshot;
   taskKind?: "farming" | "readArmy" | "applyArmy" | null;
+  /** A successful read is pending consumption, even if the screen reset failed. */
+  armyReadComplete?: boolean;
   connectionFailures?: number;
   watchdogWarning?: string | null;
   phase: Phase;

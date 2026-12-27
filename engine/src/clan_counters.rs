@@ -1,5 +1,6 @@
-//! Fixed-height (720 px) BGR clan games counters. Coordinates of the summary
-//! are relative to the centre of the panel. Task badges follow their card.
+//! Clan Games counters for a 1280×720 BGR frame. Task badges follow their card.
+use crate::clan_games::{HEIGHT, WIDTH};
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Summary {
     pub remaining_minutes: Option<u32>,
@@ -44,16 +45,15 @@ const GLYPHS: &[(u8, u128)] = &[
 
 struct Frame<'a> {
     pixels: &'a [u8],
-    width: usize,
 }
 
 impl<'a> Frame<'a> {
-    fn new(pixels: &'a [u8], width: usize) -> Option<Self> {
-        (width >= 1120 && width.checked_mul(720 * 3)? == pixels.len()).then_some(Self { pixels, width })
+    fn new(pixels: &'a [u8]) -> Option<Self> {
+        (pixels.len() == WIDTH * HEIGHT * 3).then_some(Self { pixels })
     }
 
     fn white(&self, x: usize, y: usize) -> bool {
-        let i = (y * self.width + x) * 3;
+        let i = (y * WIDTH + x) * 3;
         let [b, g, r] = [self.pixels[i], self.pixels[i + 1], self.pixels[i + 2]];
         let min = b.min(g).min(r);
         min >= 185 && b.max(g).max(r) - min < 50
@@ -145,27 +145,24 @@ impl<'a> Frame<'a> {
         })
     }
 
-    fn time(&self, base: usize) -> Option<u32> {
+    fn time(&self) -> Option<u32> {
         let hour = self.unit(
-            base + 70,
+            160,
             [
                 0x80006, 0x80f86, 0x80986, 0x4909ff, 0x488986, 0xc88fa6, 0x88c9b6, 0x1884996, 0x1084996, 0x1080f86,
                 0x80006, 0x38001c,
             ],
         )?;
         let minute = self.unit(
-            base + 175,
+            265,
             [
                 0x8, 0x230608, 0x6107bf, 0x408c7f, 0x804369, 0x17f0269, 0x118269, 0x1187ff, 0x118209, 0x218208,
                 0x418388, 0x870108,
             ],
         )?;
-        let hours = self.run(base + 40, hour, 564, 596, 25)?;
+        let hours = self.run(130, hour, 564, 596, 25)?;
         let minutes = self.run(hour + 55, minute, 564, 596, 25)?;
-        if (hours.first + minute + 50).abs_diff(2 * (base + 160)) > 6
-            || hour - hours.end > 6
-            || minute - minutes.end > 6
-        {
+        if (hours.first + minute + 50).abs_diff(500) > 6 || hour - hours.end > 6 || minute - minutes.end > 6 {
             return None;
         }
         let h = number(&hours.text)?;
@@ -199,26 +196,25 @@ fn progress(s: &str) -> Option<(u32, u32)> {
     (goal > 0 && value <= goal).then_some((value, goal))
 }
 
-pub fn summary(frame: &[u8], width: usize) -> Summary {
-    let Some(f) = Frame::new(frame, width) else {
+pub fn summary(frame: &[u8]) -> Summary {
+    let Some(f) = Frame::new(frame) else {
         return Summary::default();
     };
-    let base = width / 2 - 550;
     let personal = f
-        .run(base + 83, base + 260, 637, 664, 15)
-        .filter(|r| r.centered(base + 173))
+        .run(173, 350, 637, 664, 15)
+        .filter(|r| r.centered(263))
         .and_then(|r| progress(&r.text));
     let clan = f
-        .run(base + 549, base + 733, 619, 645, 12)
-        .filter(|r| r.centered(base + 639))
+        .run(639, 823, 619, 645, 12)
+        .filter(|r| r.centered(729))
         .and_then(|r| number(&r.text));
     let clan_goal = f
-        .run(base + 893, base + 959, 654, 678, 10)
-        .filter(|r| r.first.abs_diff(base + 896) <= 2 && r.centered(base + 922))
+        .run(983, 1049, 654, 678, 10)
+        .filter(|r| r.first.abs_diff(986) <= 2 && r.centered(1012))
         .and_then(|r| number(&r.text))
         .filter(|n| *n > 0);
     Summary {
-        remaining_minutes: f.time(base),
+        remaining_minutes: f.time(),
         personal: personal.map(|p| p.0),
         personal_goal: personal.map(|p| p.1),
         clan,
@@ -226,18 +222,18 @@ pub fn summary(frame: &[u8], width: usize) -> Summary {
     }
 }
 
-pub fn counter(frame: &[u8], width: usize, rect: [i32; 4], active: bool) -> (Option<u32>, Option<String>) {
+pub fn counter(frame: &[u8], rect: [i32; 4], active: bool) -> (Option<u32>, Option<String>) {
     let [x, y, w, h] = rect;
     if !(129..=135).contains(&w)
         || !(171..=177).contains(&h)
         || x < 0
         || y < 0
-        || x as usize + w as usize > width
-        || y > 720 - h
+        || x as usize + w as usize > WIDTH
+        || y as usize + h as usize > HEIGHT
     {
         return (None, None);
     }
-    let Some(f) = Frame::new(frame, width) else {
+    let Some(f) = Frame::new(frame) else {
         return (None, None);
     };
     let (x, y) = (x as usize, y as usize);
@@ -256,7 +252,7 @@ pub fn counter(frame: &[u8], width: usize, rect: [i32; 4], active: bool) -> (Opt
             .filter(|r| {
                 (y + 138..y + 150).all(|v| {
                     (x + 16..r.first - 2).all(|u| {
-                        let at = (v * width + u) * 3;
+                        let at = (v * WIDTH + u) * 3;
                         frame[at..at + 3].iter().any(|&c| c >= 100)
                     })
                 })
@@ -273,9 +269,9 @@ mod tests {
 
     #[test]
     fn missing_or_invalid_counters_stay_unknown() {
-        assert_eq!(summary(&[], usize::MAX), Summary::default());
-        let frame = vec![0; 1280 * 720 * 3];
-        assert_eq!(summary(&frame, 1280), Summary::default());
+        assert_eq!(summary(&[]), Summary::default());
+        let frame = vec![0; WIDTH * HEIGHT * 3];
+        assert_eq!(summary(&frame), Summary::default());
         for rect in [
             [483, 159, 132, 174],
             [0, -1, 132, 174],
@@ -283,7 +279,7 @@ mod tests {
             [i32::MAX; 4],
         ] {
             for active in [true, false] {
-                assert_eq!(counter(&frame, 1280, rect, active), (None, None));
+                assert_eq!(counter(&frame, rect, active), (None, None));
             }
         }
         assert_eq!(progress("0/15"), Some((0, 15)));
@@ -294,24 +290,23 @@ mod tests {
 
     #[test]
     fn incomplete_clan_number_is_not_read_as_a_smaller_score() {
-        for width in [1280, 1600] {
-            let mut frame = vec![0; width * 720 * 3];
-            let left = width / 2 + 89 - 17;
-            for (index, ch) in b"200".iter().enumerate() {
-                let bits = GLYPHS.iter().rev().find(|(key, _)| key == ch).unwrap().1;
-                for i in 0..120 {
-                    if (bits >> (119 - i)) & 1 == 1 {
-                        let p = ((625 + i / 10) * width + left + index * 12 + i % 10) * 3;
-                        frame[p..p + 3].fill(255);
-                    }
+        let mut frame = vec![0; WIDTH * HEIGHT * 3];
+        let left = 712;
+        for (index, ch) in b"200".iter().enumerate() {
+            let bits = GLYPHS.iter().rev().find(|(key, _)| key == ch).unwrap().1;
+            for i in 0..120 {
+                if (bits >> (119 - i)) & 1 == 1 {
+                    let p = ((625 + i / 10) * WIDTH + left + index * 12 + i % 10) * 3;
+                    frame[p..p + 3].fill(255);
                 }
             }
-            assert_eq!(summary(&frame, width).clan, Some(200));
-            for y in 625..637 {
-                let p = (y * width + left + 12) * 3;
-                frame[p..p + 30].fill(0);
-            }
-            assert_eq!(summary(&frame, width).clan, None);
         }
+        assert_eq!(summary(&frame).clan, Some(200));
+        assert_eq!(summary(&frame[1..]), Summary::default());
+        for y in 625..637 {
+            let p = (y * WIDTH + left + 12) * 3;
+            frame[p..p + 30].fill(0);
+        }
+        assert_eq!(summary(&frame).clan, None);
     }
 }

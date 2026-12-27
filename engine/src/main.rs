@@ -71,13 +71,14 @@ fn run() -> Result<(), Error> {
         Some("clan-games") => {
             // Keep stdout valid JSON even if a device-specific SDK probe fails.
             maa_framework::set_stdout_level(maa_framework::sys::MaaLoggingLevelEnum_MaaLoggingLevel_Off as i32)?;
-            let png = if let Some(file) = args.get(1).filter(|s| !s.starts_with('-')) {
-                std::fs::read(file)?
+            let report = if let Some(file) = args.get(1).filter(|s| !s.starts_with('-')) {
+                maacoc_engine::clan_games::read(&std::fs::read(file)?, false)?
             } else {
                 let address = preferred.as_deref().ok_or("请提供竞赛页截图或 --device 设备地址")?;
-                Runner::connect_address(assets, Some(address))?.screencap_png()?
+                let mut runner = Runner::connect_address(assets, Some(address))?;
+                let outcome = runner.read_clan_games(false);
+                finish_device_task(&mut runner, outcome)?
             };
-            let report = maacoc_engine::clan_games::read(&png, false)?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             Ok(())
         }
@@ -93,10 +94,20 @@ fn run() -> Result<(), Error> {
     }
 }
 
+/// Preserve the operation error when the display also fails to reset.
+fn finish_device_task<T>(runner: &mut Runner, result: Result<T, Error>) -> Result<T, Error> {
+    runner.stop(Duration::from_secs(15));
+    match (result, runner.restore_task_screen()) {
+        (outcome, Ok(_)) => outcome,
+        (Ok(_), Err(reset)) => Err(format!("操作已完成，恢复设备显示失败：{reset}").into()),
+        (Err(err), Err(reset)) => Err(format!("{err}。恢复设备显示失败：{reset}").into()),
+    }
+}
+
 fn read_army(assets: &Path, preferred: Option<&str>) -> Result<(), Error> {
     let cards: Vec<maacoc_engine::army::ArmyCard> =
         serde_json::from_str(&std::fs::read_to_string(assets.join("army.json"))?)?;
-    let runner = Runner::connect(assets, DeviceTarget::Adb, preferred)?;
+    let mut runner = Runner::connect(assets, DeviceTarget::Adb, preferred)?;
     runner.start_read_army(&cards)?;
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut complete = false;
@@ -110,14 +121,13 @@ fn read_army(assets: &Path, preferred: Option<&str>) -> Result<(), Error> {
         }
         thread::sleep(Duration::from_millis(100));
     }
-    runner.stop(Duration::from_secs(15));
-    if !complete {
-        return Err("读取卡组失败，未修改部队".into());
-    }
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&runner.take_read_army().ok_or("缺少读取结果")?)?
-    );
+    let result = if complete {
+        runner.take_read_army().ok_or_else(|| "缺少读取结果".into())
+    } else {
+        Err("读取卡组失败，未修改部队".into())
+    };
+    let army = finish_device_task(&mut runner, result)?;
+    println!("{}", serde_json::to_string_pretty(&army)?);
     Ok(())
 }
 
@@ -126,7 +136,7 @@ fn configure_army(assets: &Path, args: &[String], preferred: Option<&str>) -> Re
     let plan = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     let cards: Vec<maacoc_engine::army::ArmyCard> =
         serde_json::from_str(&std::fs::read_to_string(assets.join("army.json"))?)?;
-    let runner = Runner::connect(assets, DeviceTarget::Adb, preferred)?;
+    let mut runner = Runner::connect(assets, DeviceTarget::Adb, preferred)?;
     if args.iter().any(|arg| arg == "--verify-only") {
         runner.verify_army(&plan, &cards)?;
     } else {
@@ -144,12 +154,12 @@ fn configure_army(assets: &Path, args: &[String], preferred: Option<&str>) -> Re
         }
         thread::sleep(Duration::from_millis(100));
     }
-    runner.stop(Duration::from_secs(15));
-    if completed {
+    let result = if completed {
         Ok(())
     } else {
         Err("配卡未完成，请检查最后失败的节点".into())
-    }
+    };
+    finish_device_task(&mut runner, result)
 }
 
 fn devices() -> Result<(), Error> {
@@ -312,8 +322,7 @@ fn battle(assets: &Path, args: &[String], preferred: Option<&str>) -> Result<(),
         }
         thread::sleep(Duration::from_millis(100));
     }
-    runner.stop(Duration::from_secs(15));
-    runner.restore_farming_screen()?;
+    finish_device_task(&mut runner, Ok(()))?;
     println!(
         "完成: 开局 {starts} 次，事件 {total} 条，忽略 {} 条，丢弃 {} 条",
         runner.ignored_events(),
