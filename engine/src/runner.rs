@@ -473,12 +473,11 @@ impl Runner {
 
     pub fn start_read_army(&mut self, cards: &[crate::army::ArmyCard]) -> Result<()> {
         self.ensure_idle()?;
-        *self.army_read.lock().map_err(|_| "读取状态不可用")? = None;
         self.post_automation("ArmyApply", &crate::army::read_pipeline(cards))
     }
 
     pub fn take_read_army(&self) -> Option<crate::army::ArmyPlan> {
-        self.army_read.lock().ok()?.take()
+        self.army_read.lock().ok()?.take()?.ok()
     }
 
     pub fn start_army(&mut self, plan: &crate::army::ArmyPlan, cards: &[crate::army::ArmyCard]) -> Result<()> {
@@ -566,6 +565,9 @@ impl Runner {
     }
 
     fn post_automation(&mut self, entry: &str, pipeline: &serde_json::Value) -> Result<()> {
+        if entry == "ArmyApply" {
+            *self.army_read.lock().map_err(|_| "读取状态不可用")? = None;
+        }
         self.prepare_task_screen()?;
         self.bus.restart();
         // Never wait on the returned job: the battle loop is a resident task.
@@ -766,7 +768,15 @@ impl Runner {
     }
 
     pub fn poll(&self) -> Vec<NodeEvent> {
-        let events = self.bus.drain();
+        let mut events = self.bus.drain();
+        if let Some(event) = events
+            .iter_mut()
+            .find(|e| e.hit && e.kind == "action" && e.node == "ArmyFailed")
+        {
+            if let Some(Err(reason)) = self.army_read.lock().ok().and_then(|mut result| result.take()) {
+                event.focus = format!("{reason}，未修改部队");
+            }
+        }
         if let Some(event) = events.iter().rev().find(|e| {
             e.hit
                 && !e.error

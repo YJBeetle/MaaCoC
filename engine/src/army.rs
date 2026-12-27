@@ -520,73 +520,128 @@ pub fn verification_pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Resu
     Ok(nodes)
 }
 
-pub type ReadResult = Arc<Mutex<Option<ArmyPlan>>>;
+pub type ReadResult = Arc<Mutex<Option<Result<ArmyPlan, String>>>>;
 
-/// Recognition result is published only after every occupied slot is identified.
+/// Publish either the whole plan or the reason it was rejected. The UI and
+/// CLI both report this on ArmyFailed, without replacing a previous draft.
 pub fn register_reader(resource: &Resource) -> crate::Result<ReadResult> {
     let result = Arc::new(Mutex::new(None));
     let output = result.clone();
-    resource.register_custom_recognition("ArmyRead", Box::new(FnRecognition::new(move |context, args| {
-        *output.lock().ok()? = None;
-        let cards: Vec<ArmyCard> = serde_json::from_str(args.param).ok()?;
-        let ocr = |roi: [i32;4], enlarged: bool, threshold: f64| {
-            let crop = enlarged.then(|| enlarged_crop(args.image, roi)).flatten();
-            let region = if crop.is_some() { [0,0,roi[2]*4,roi[3]*4] } else { roi };
-            let result = context.run_recognition_direct("OCR", &json!({"roi":region,"threshold":threshold}).to_string(), crop.as_ref().unwrap_or(args.image)).ok()??;
-            single_text(&result.detail, threshold).map(str::to_owned)
-        };
-        let mut entries = Vec::new();
-        for group in ["Unit", "Spell", "Siege"] {
-            let (used, _) = ocr(counter(group), false, 0.8).and_then(|text| ratio(&text))
-                .or_else(|| ocr(counter(group), true, 0.65).and_then(|text| ratio(&text)))?;
-            if used == 0 { continue; }
-            let (x, y, stride, slots, width, region) = match group {
-                "Unit" => (562,201,98,6,92,[554,193,665,113]),
-                "Spell" => (562,373,98,4,92,[554,368,426,115]),
-                // The overlapping 64 px templates start at x ≈ 995, 1058 and 1121.
-                _ => (995,371,63,3,64,[993,368,226,115]),
-            };
-            let mut matches: BTreeMap<i32, Vec<(f64, ArmyCard, maa_framework::common::Rect)>> = BTreeMap::new();
-            for card in cards.iter().filter(|c| c.group == group) {
-                let hit = context.run_recognition_direct("TemplateMatch", &json!({"template":card.current_template,"roi":region,"method":10001,"green_mask":true,"threshold":0.95}).to_string(), args.image).ok()??;
-                if !hit.hit { continue; }
-                let bbox = hit.box_rect;
-                let slot = ((bbox.x-x) as f64 / stride as f64).round() as i32;
-                if slot < 0 || slot >= slots || (bbox.x-x-slot*stride).abs() > 5 { return None; }
-                matches.entry(slot).or_default().push((crate::events::best_score(&hit.detail), card.clone(), bbox));
-            }
-            let before = entries.len();
-            for slot in 0..slots {
-                let Some(mut candidates) = matches.remove(&slot) else {
-                    // A quantity with no corresponding card must never be silently omitted.
-                    if ocr([x+slot*stride,y,43,25], true, 0.65).and_then(|t| quantity(&t)).is_some_and(|q| q>0) {
-                        eprintln!("读取军队失败: {group} 第 {} 格有数量但卡牌无法确认",slot+1);
-                        return None;
-                    }
-                    continue;
-                };
-                candidates.sort_by(|a,b| b.0.total_cmp(&a.0));
-                if candidates.get(1).is_some_and(|second| candidates[0].0-second.0 < 0.01) {
-                    eprintln!("读取军队失败: {group} 第 {} 格存在相似卡牌",slot+1);
-                    return None;
-                }
-                let (_, card, bbox) = candidates.remove(0);
-                // Overlapping siege slots can leave a low-confidence ×1.
-                let count = quantity(&ocr([bbox.x,bbox.y,43,25], true, if group == "Siege" { 0.60 } else { 0.65 })?)?;
-                if !(1..=400).contains(&count) || bbox.width != width { return None; }
-                entries.push(ArmyEntry { id: card.id, count });
-            }
-            if entries.len() == before { return None; }
-            if group == "Siege" && entries[before..].iter().map(|entry| entry.count).sum::<u32>() != used {
-                return None;
-            }
-        }
-        let plan = ArmyPlan { entries };
-        if !plan.entries.is_empty() { plan.validate(&cards).ok()?; }
-        *output.lock().ok()? = Some(plan.clone());
-        Some((*args.roi, serde_json::to_string(&plan).ok()?))
-    })))?;
+    resource.register_custom_recognition(
+        "ArmyRead",
+        Box::new(FnRecognition::new(move |context, args| {
+            let outcome = read_current(context, args);
+            let detail = outcome.as_ref().ok().and_then(|plan| serde_json::to_string(plan).ok());
+            *output.lock().ok()? = Some(outcome);
+            Some((*args.roi, detail?))
+        })),
+    )?;
     Ok(result)
+}
+
+fn read_current(
+    context: &maa_framework::context::Context,
+    args: &maa_framework::custom::RecognitionArgs<'_>,
+) -> Result<ArmyPlan, String> {
+    let cards: Vec<ArmyCard> = serde_json::from_str(args.param).map_err(|_| "卡牌清单无法解析")?;
+    let ocr = |roi: [i32; 4], enlarged: bool, threshold: f64| {
+        let crop = enlarged.then(|| enlarged_crop(args.image, roi)).flatten();
+        let region = if crop.is_some() {
+            [0, 0, roi[2] * 4, roi[3] * 4]
+        } else {
+            roi
+        };
+        let result = context
+            .run_recognition_direct(
+                "OCR",
+                &json!({"roi":region,"threshold":threshold}).to_string(),
+                crop.as_ref().unwrap_or(args.image),
+            )
+            .ok()??;
+        single_text(&result.detail, threshold).map(str::to_owned)
+    };
+    let mut entries = Vec::new();
+    for (group, label) in [("Unit", "兵种"), ("Spell", "法术"), ("Siege", "战车")] {
+        let (used, _) = ocr(counter(group), false, 0.8)
+            .and_then(|text| ratio(&text))
+            .or_else(|| ocr(counter(group), true, 0.65).and_then(|text| ratio(&text)))
+            .ok_or_else(|| format!("未读到{label}容量"))?;
+        if used == 0 {
+            continue;
+        }
+        let (x, y, stride, slots, width, region) = match group {
+            "Unit" => (562, 201, 98, 6, 92, [554, 193, 665, 113]),
+            "Spell" => (562, 373, 98, 4, 92, [554, 368, 426, 115]),
+            // The overlapping 64 px templates start at x ≈ 995, 1058 and 1121.
+            _ => (995, 371, 63, 3, 64, [993, 368, 226, 115]),
+        };
+        let mut matches: BTreeMap<i32, Vec<(f64, &ArmyCard, maa_framework::common::Rect)>> = BTreeMap::new();
+        for card in cards.iter().filter(|c| c.group == group) {
+            let hit = context.run_recognition_direct(
+                "TemplateMatch",
+                &json!({"template":card.current_template,"roi":region,"method":10001,"green_mask":true,"threshold":0.95}).to_string(),
+                args.image
+            ).ok().flatten().ok_or_else(|| format!("{label}模板匹配失败"))?;
+            if !hit.hit {
+                continue;
+            }
+            let bbox = hit.box_rect;
+            let slot = ((bbox.x - x) as f64 / stride as f64).round() as i32;
+            if slot < 0 || slot >= slots || (bbox.x - x - slot * stride).abs() > 5 || bbox.width != width {
+                return Err(format!("{label}卡位不匹配，请等画面稳定后重试"));
+            }
+            matches
+                .entry(slot)
+                .or_default()
+                .push((crate::events::best_score(&hit.detail), card, bbox));
+        }
+        let before = entries.len();
+        for slot in 0..slots {
+            let position = slot + 1;
+            let Some(mut candidates) = matches.remove(&slot) else {
+                // A quantity with no corresponding card must never be silently omitted.
+                if ocr([x + slot * stride, y, 43, 25], true, 0.65)
+                    .and_then(|t| quantity(&t))
+                    .is_some_and(|q| q > 0)
+                {
+                    return Err(format!("{label}第 {position} 格有数量，无法确认卡牌"));
+                }
+                continue;
+            };
+            candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+            if candidates
+                .get(1)
+                .is_some_and(|second| candidates[0].0 - second.0 < 0.01)
+            {
+                return Err(format!("{label}第 {position} 格匹配到多张相似卡牌"));
+            }
+            let (_, card, bbox) = candidates.remove(0);
+            // Overlapping siege slots can leave a low-confidence ×1.
+            let count = ocr(
+                [bbox.x, bbox.y, 43, 25],
+                true,
+                if group == "Siege" { 0.60 } else { 0.65 },
+            )
+            .and_then(|t| quantity(&t))
+            .filter(|n| (1..=400).contains(n))
+            .ok_or_else(|| format!("未读到{label}第 {position} 格的数量"))?;
+            entries.push(ArmyEntry {
+                id: card.id.clone(),
+                count,
+            });
+        }
+        if entries.len() == before {
+            return Err(format!("未能识别{label}栏中的卡牌"));
+        }
+        if group == "Siege" && entries[before..].iter().map(|entry| entry.count).sum::<u32>() != used {
+            return Err("战车数量与总览不符".into());
+        }
+    }
+    let plan = ArmyPlan { entries };
+    if !plan.entries.is_empty() {
+        plan.validate(&cards).map_err(|err| err.to_string())?;
+    }
+    Ok(plan)
 }
 
 pub fn read_pipeline(cards: &[ArmyCard]) -> Value {
@@ -758,6 +813,39 @@ mod tests {
                 ("Siege/SiegeBarracks", 1)
             ]
         );
+    }
+
+    #[test]
+    fn unmatched_occupied_slot_reports_its_position_without_publishing_a_partial_draft() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let mut cards: Vec<ArmyCard> = serde_json::from_str(include_str!("../../assets/army.json")).unwrap();
+        cards.retain(|card| card.id != "Siege/SiegeBarracks");
+        let runner = crate::Runner::connect(&assets, crate::DeviceTarget::Headless, None).unwrap();
+        runner
+            .resource()
+            .override_pipeline_json(&read_pipeline(&cards))
+            .unwrap();
+        let trial = crate::trial::trial_node(
+            runner.resource(),
+            runner.tasker(),
+            runner.bus(),
+            "ArmyReadCurrent",
+            include_bytes!("../../tests/fixtures/army/overview-siege-barracks.png"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!trial.hit);
+        let failure = || {
+            runner.bus().handle()(
+                "Node.Action.Succeeded",
+                r#"{"name":"ArmyFailed","focus":"读取卡组失败"}"#,
+            );
+            runner.poll().pop().unwrap().focus
+        };
+        assert_eq!(failure(), "战车第 3 格有数量，无法确认卡牌，未修改部队");
+        assert!(runner.take_read_army().is_none());
+        assert_eq!(failure(), "读取卡组失败");
     }
 
     #[test]

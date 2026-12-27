@@ -61,7 +61,12 @@ fn run() -> Result<(), Error> {
         .and_then(|i| args.get(i + 1))
         .cloned();
 
-    match args.first().map(String::as_str) {
+    let command = args.first().map(String::as_str);
+    // Keep stdout valid JSON even when an SDK probe logs a recoverable error.
+    if matches!(command, Some("army-read" | "clan-games")) {
+        maa_framework::set_stdout_level(maa_framework::sys::MaaLoggingLevelEnum_MaaLoggingLevel_Off as i32)?;
+    }
+    match command {
         Some("devices") => devices(),
         Some("snap") => snap(assets, args.get(1).map(String::as_str), preferred.as_deref()),
         Some("shell") => shell(assets, &args[1..], preferred.as_deref()),
@@ -69,8 +74,6 @@ fn run() -> Result<(), Error> {
         Some("run") => battle(assets, &args, preferred.as_deref()),
         Some("army-read") => read_army(assets, preferred.as_deref()),
         Some("clan-games") => {
-            // Keep stdout valid JSON even if a device-specific SDK probe fails.
-            maa_framework::set_stdout_level(maa_framework::sys::MaaLoggingLevelEnum_MaaLoggingLevel_Off as i32)?;
             let report = if let Some(file) = args.get(1).filter(|s| !s.starts_with('-')) {
                 maacoc_engine::clan_games::read(&std::fs::read(file)?, false)?
             } else {
@@ -111,18 +114,31 @@ fn read_army(assets: &Path, preferred: Option<&str>) -> Result<(), Error> {
     runner.start_read_army(&cards)?;
     let deadline = Instant::now() + Duration::from_secs(90);
     let mut complete = false;
+    let mut failure = String::new();
     while Instant::now() < deadline {
+        // Drain terminal actions even if the task stops between two polls.
+        let running = runner.running();
         for event in runner.poll() {
-            eprintln!("读取军队: {} {} hit={}", event.node, event.kind, event.hit);
-            complete |= event.node == "ArmyReadComplete" && event.hit && event.kind == "action";
+            if !event.node.starts_with("recognition/") {
+                eprintln!("读取军队: {} {} hit={}", event.node, event.kind, event.hit);
+            }
+            if event.hit && !event.error && event.kind == "action" {
+                match event.node.as_str() {
+                    "ArmyReadComplete" => complete = true,
+                    "ArmyReadNotReady" | "ArmyFailed" => failure = event.focus,
+                    _ => {}
+                }
+            }
         }
-        if !runner.running() {
+        if !running {
             break;
         }
         thread::sleep(Duration::from_millis(100));
     }
     let result = if complete {
         runner.take_read_army().ok_or_else(|| "缺少读取结果".into())
+    } else if !failure.is_empty() {
+        Err(failure.into())
     } else {
         Err("读取卡组失败，未修改部队".into())
     };
@@ -145,11 +161,12 @@ fn configure_army(assets: &Path, args: &[String], preferred: Option<&str>) -> Re
     let deadline = Instant::now() + Duration::from_secs(600);
     let mut completed = false;
     while Instant::now() < deadline {
+        let running = runner.running();
         for event in runner.poll() {
             completed |= event.node == "ArmyComplete" && event.hit && event.kind == "action";
             print_event(&event);
         }
-        if !runner.running() {
+        if !running {
             break;
         }
         thread::sleep(Duration::from_millis(100));
@@ -187,10 +204,10 @@ fn snap(assets: &Path, output: Option<&str>, preferred: Option<&str>) -> Result<
         std::fs::create_dir_all(parent).ok();
     }
     std::fs::write(target, &png)?;
+    let (width, height) = maacoc_engine::frames::png_size(&png);
     println!(
-        "{} 已保存 {}（{} 字节，匹配空间 1280x720）",
+        "{} 已保存 {target}（{} 字节，画面 {width}x{height}）",
         runner.label,
-        target,
         png.len()
     );
     Ok(())
