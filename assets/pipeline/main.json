@@ -481,11 +481,11 @@
     "ConnectionLostRetry": {
         "focus": "连接中断，正在重试",
         "recognition": "TemplateMatch",
-        "template": "ConnectionLostRetryCn.png",
+        "template": ["ConnectionLostRetryCn.png","IdleReloadCn.png"],
         "roi": [275,210,781,320],
         "threshold": 0.93,
         "action": "Click",
-        "target": [339,450,56,34],
+        "target": [343,455,46,16],
         "post_delay": 2500,
         "next": "AttackLoop",
     },
