@@ -32,7 +32,12 @@
     ],
     "resources": {
       "../../LICENSE": "LICENSE",
-      "../../assets": "assets",
+      "../../assets/army.json": "assets/army.json",
+      "../../assets/image": "assets/image",
+      "../../assets/pipeline": "assets/pipeline",
+      "../../assets/model/ocr/det.onnx": "assets/model/ocr/det.onnx",
+      "../../assets/model/ocr/rec.onnx": "assets/model/ocr/rec.onnx",
+      "../../assets/model/ocr/keys.txt": "assets/model/ocr/keys.txt",
       "../../vendor/share/MaaAgentBinary/maatouch/universal/maatouch": "MaaAgentBinary/maatouch/universal/maatouch",
       "../../vendor/share/MaaAgentBinary/LICENSE": "MaaAgentBinary/LICENSE",
       "../../vendor/share/MaaAgentBinary/README.md": "MaaAgentBinary/README.md",

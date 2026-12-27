@@ -73,6 +73,13 @@ fn require_file(root: &Path, relative: &str) -> Result<PathBuf> {
 
 fn verify(dir: &Path) -> Result<Value> {
     let root = dir.canonicalize()?;
+    // A developer checkout can also contain ignored logs and settings. Check
+    // the installed payload only, before loading its resources.
+    for path in ["assets/debug", "assets/.nicegui", "assets/config"] {
+        if root.join(path).try_exists()? {
+            return Err(format!("安装包包含本地日志或设置目录: {path}").into());
+        }
+    }
     for name in ["MaaFramework", "MaaToolkit", "MaaAdbControlUnit"] {
         let library = format!("{}{name}{}", env::consts::DLL_PREFIX, env::consts::DLL_SUFFIX);
         require_file(&root, &library)?;
@@ -168,5 +175,23 @@ mod tests {
         assert!(verify_assets(&dir).is_err());
         assert!(require_file(&dir, "../other-file").is_err());
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn installation_rejects_local_logs_and_settings() {
+        let dir = env::temp_dir().join(format!("maacoc-private-{}", process::id()));
+        for path in [
+            "assets/debug/maa.log",
+            "assets/.nicegui/storage-general.json",
+            "assets/config/maa_option.json",
+        ] {
+            fs::create_dir(&dir).unwrap();
+            let file = dir.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"private").unwrap();
+            let error = verify(&dir).unwrap_err().to_string();
+            fs::remove_dir_all(&dir).unwrap();
+            assert!(error.contains("本地日志或设置"), "{error}");
+        }
     }
 }
