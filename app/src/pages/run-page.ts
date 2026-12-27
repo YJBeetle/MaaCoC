@@ -135,7 +135,8 @@ export class RunPage {
         ...(lootFilter.adaptToStorage && stopWhenFull && !loot.room
           ? [el("div", { class: "loot-decision", text: "余量未确认，按原门槛筛选" })] : []),
         ...(loot.advice ? [el("div", { class: "loot-decision",
-          text: `准备画面 · ${loot.advice.side === "left" ? "左" : "右"}侧疑似有 ${loot.advice.targets.length} 座圣水瓶，仅供参考` })] : []),
+          text: loot.advice.side ? `建议从${loot.advice.side === "left" ? "左" : "右"}侧进攻 · 仅供参考` : "方向不明确 · 保留原预设",
+          title: loot.advice.reason + "。实际投放仍按当前战术执行。" })] : []),
       );
     }
     this.renderResources(state);

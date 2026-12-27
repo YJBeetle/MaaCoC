@@ -75,7 +75,7 @@ export function createMockApi(): EngineApi {
         { observedMs: 2460000, net: 63720, perHour: 93249, etaMs: 3287381 },
       ],
     };
-    status.latestLoot = { advice: { side: "right", targets: [[820, 305], [850, 250]] }, amounts: [1586054, 909144, 7302], decision: "attack", skips: 0, maxSkips: 30 };
+    status.latestLoot = { advice: { side: "right", reason: "可见仓库左 1 右 4，右侧有 3 座靠近候选点" }, amounts: [1586054, 909144, 7302], decision: "attack", skips: 0, maxSkips: 30 };
   }
   let cursor = 0;
   let clock = 0;

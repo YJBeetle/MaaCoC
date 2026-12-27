@@ -985,7 +985,15 @@ fn drain_events(inner: &mut Inner) {
     if inner.task == Some(TaskKind::Farming) {
         if let Some(runner) = inner.runner.as_ref() {
             inner.metrics.resources(runner.storage_readings());
-            inner.metrics.loot(runner.latest_loot());
+            if let Some(advice) = inner.metrics.loot(runner.latest_loot()) {
+                use maacoc_engine::scouting::Side;
+                let side = match advice.side {
+                    Some(Side::Left) => "建议左侧",
+                    Some(Side::Right) => "建议右侧",
+                    None => "保留预设",
+                };
+                inner.log(|log| log.message("scouting", &format!("{side} · {}", advice.reason)));
+            }
         }
     }
     inner.pending.extend(fresh.iter().cloned());

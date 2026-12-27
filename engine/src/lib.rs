@@ -6,6 +6,7 @@ pub mod battlefield;
 pub mod boundary;
 pub mod buildings;
 mod card_count;
+pub mod direction;
 pub mod events;
 pub mod frames;
 pub mod loot;

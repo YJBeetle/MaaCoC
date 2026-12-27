@@ -385,8 +385,8 @@ fn replay(assets: &Path, path: &Path) -> Result<(), Error> {
     use maa_framework::buffer::MaaImageBuffer;
     use maacoc_engine::{
         battle_cards::Catalog,
+        direction::on_side,
         frames::{png_size, FrameStore},
-        scouting::analyze_preparation,
     };
     let files = if path.is_dir() {
         let mut seen = std::collections::HashSet::new();
@@ -434,7 +434,7 @@ fn replay(assets: &Path, path: &Path) -> Result<(), Error> {
                 "cards"
             }
             .into();
-            row["analysis"] = serde_json::to_value(maacoc_engine::battlefield::analyze(&image, &cards, trial.hit))?;
+            let analysis = maacoc_engine::battlefield::analyze(&image, &cards, trial.hit);
             row["cards"] = serde_json::to_value(&cards)?;
             if trial.hit {
                 if let Some(plan) = maacoc_engine::strategy::recommend(&cards) {
@@ -474,8 +474,22 @@ fn replay(assets: &Path, path: &Path) -> Result<(), Error> {
                         }
                     }
                 }
-                row["direction"] = serde_json::to_value(analyze_preparation(&image))?;
+                // The replay script compares only annotated elixir centers. Direction
+                // itself comes from all three kinds of storage and the boundary.
+                row["direction"] = analysis
+                    .side
+                    .map(|side| {
+                        let targets: Vec<_> = analysis
+                            .buildings
+                            .iter()
+                            .filter(|b| b.kind == "elixir" && on_side(side, b.center))
+                            .map(|b| b.center)
+                            .collect();
+                        serde_json::json!({"side":side,"targets":targets})
+                    })
+                    .unwrap_or_default();
             }
+            row["analysis"] = serde_json::to_value(&analysis)?;
         }
         println!("{row}");
     }

@@ -12,7 +12,7 @@ fn pixel(frame: &[u8], x: i32, y: i32) -> [i32; 3] {
     [frame[i + 2] as i32, frame[i + 1] as i32, frame[i] as i32]
 }
 
-fn clear(x: i32, y: i32) -> bool {
+pub(crate) fn clear(x: i32, y: i32) -> bool {
     (115..1165).contains(&x)
         && (65..551).contains(&y)
         && !(x < 270 && y < 225)

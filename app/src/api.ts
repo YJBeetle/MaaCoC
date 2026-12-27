@@ -89,7 +89,7 @@ export interface Status {
   panel: string;
   latestLoot?: {
     room?: [number, number, number] | null;
-    advice?: { side: "left" | "right"; targets: [number, number][] } | null;
+    advice?: { side: "left" | "right" | null; reason: string } | null;
     amounts: [number, number, number] | null; decision: "retry" | "unreadable" | "attack" | "skip" | "skipLimit"; skips: number; maxSkips: number } | null;
   resources?: (ResourceReading | null)[];
 }

@@ -162,11 +162,16 @@ impl Metrics {
         self.unreadable = false;
     }
 
-    pub fn loot(&mut self, reading: Option<maacoc_engine::loot::OpponentLoot>) {
-        if let Some(reading) = reading.filter(|_| self.started.is_some()) {
-            self.session.loot_attempts = reading.attempts;
-            self.session.loot_reads = reading.reads;
-        }
+    /// Surface the assessment once per accepted opponent, even when the worker
+    /// polls the same recognition many times during a long battle.
+    pub fn loot(
+        &mut self,
+        reading: Option<maacoc_engine::loot::OpponentLoot>,
+    ) -> Option<maacoc_engine::scouting::ScoutAdvice> {
+        let reading = reading.filter(|r| self.started.is_some() && r.attempts > self.session.loot_attempts)?;
+        self.session.loot_attempts = reading.attempts;
+        self.session.loot_reads = reading.reads;
+        reading.advice
     }
 
     pub fn resources(&mut self, readings: [Option<ResourceReading>; 3]) {
@@ -383,15 +388,18 @@ mod tests {
         let reading = OpponentLoot {
             amounts: None,
             room: None,
-            advice: None,
-            decision: LootDecision::SkipLimit,
+            advice: Some(maacoc_engine::scouting::ScoutAdvice {
+                side: None,
+                reason: "未确认边界".into(),
+            }),
+            decision: LootDecision::Attack,
             skips: 1,
             max_skips: 1,
             attempts: 4,
             reads: 1,
         };
-        m.loot(Some(reading.clone()));
-        m.loot(Some(reading));
+        assert_eq!(m.loot(Some(reading.clone())).unwrap().reason, "未确认边界");
+        assert!(m.loot(Some(reading)).is_none());
         m.finish();
         let result = m.snapshot();
         assert_eq!((result.loot_attempts, result.loot_reads), (4, 1));

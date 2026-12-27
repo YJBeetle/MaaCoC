@@ -11,18 +11,18 @@ pub enum Side {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScoutAdvice {
-    pub side: Side,
-    /// Visible elixir storage centers on the preferred side of the preparation
-    /// frame. They are invalid after zooming and are never used as tap targets.
-    pub targets: Vec<[i32; 2]>,
+    pub side: Option<Side>,
+    pub reason: String,
 }
 
-/// Caller must first confirm the preparation page with FindNext. No additional OCR or capture.
+/// Only the assessment survives a camera change. Never retain deployment
+/// coordinates in the running task or adjust the selected plan here.
 pub fn analyze_preparation(image: &MaaImageBuffer) -> Option<ScoutAdvice> {
-    if (image.width() as u32, image.height() as u32) != crate::MATCH_SIZE || image.channels() != 3 {
-        return None;
-    }
-    analyze_bgr(image.raw_data()?)
+    let decision = crate::battlefield::inspect(image)?.2;
+    Some(ScoutAdvice {
+        side: decision.side,
+        reason: decision.reason,
+    })
 }
 
 pub(crate) fn centers_bgr(frame: &[u8]) -> Option<Vec<[i32; 2]>> {
@@ -139,24 +139,6 @@ pub(crate) fn centers_bgr(frame: &[u8]) -> Option<Vec<[i32; 2]>> {
     Some(centers)
 }
 
-fn analyze_bgr(frame: &[u8]) -> Option<ScoutAdvice> {
-    advise(centers_bgr(frame)?)
-}
-
-pub(crate) fn advise(mut centers: Vec<[i32; 2]>) -> Option<ScoutAdvice> {
-    let left = centers.iter().filter(|p| p[0] < 590).count();
-    let right = centers.iter().filter(|p| p[0] > 690).count();
-    let side = if left >= right + 2 {
-        Side::Left
-    } else if right >= left + 2 {
-        Side::Right
-    } else {
-        return None;
-    };
-    centers.retain(|p| if side == Side::Left { p[0] < 590 } else { p[0] > 690 });
-    Some(ScoutAdvice { side, targets: centers })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,60 +151,49 @@ mod tests {
     }
 
     #[test]
-    fn left_elixir_storages_from_real_preparation_frame() {
-        let image = load("0046-PrepFindNext.png");
-        let advice = analyze_preparation(&image).unwrap();
-        assert_eq!(advice.side, Side::Left);
-        let expected = [[559, 152], [294, 251], [294, 416], [559, 516]];
-        assert_eq!(advice.targets.len(), 4, "{advice:?}");
-        for ([x, y], [a, b]) in advice.targets.into_iter().zip(expected) {
-            assert!(x.abs_diff(a) <= 3 && y.abs_diff(b) <= 3, "{x},{y}");
-        }
-    }
-
-    #[test]
-    fn low_fill_tanks_on_right_require_visible_bases() {
-        let advice = analyze_preparation(&load("0002-FindUnit.png")).unwrap();
-        assert_eq!(advice.side, Side::Right);
-        assert_eq!(advice.targets.len(), 3);
-        for ([x, y], [a, b]) in advice.targets.into_iter().zip([[720, 223], [776, 265], [806, 408]]) {
-            assert!(x.abs_diff(a) <= 5 && y.abs_diff(b) <= 5);
-        }
-        for frame in [
-            "0006-FindUnit-SuperDragon.png",
-            "0020-EventUnits.png",
-            "0029-BattleOpening.png",
-            "0031-BattleOpeningEn.png",
+    fn high_and_low_fill_tanks_require_visible_bases() {
+        for (file, expected) in [
+            (
+                "0046-PrepFindNext.png",
+                [[559, 152], [294, 251], [294, 416], [559, 516]],
+            ),
+            ("0002-FindUnit.png", [[532, 201], [720, 223], [776, 265], [806, 408]]),
         ] {
-            assert_eq!(analyze_preparation(&load(frame)), None, "{frame}");
+            let image = load(file);
+            let points = centers_bgr(image.raw_data().unwrap()).unwrap();
+            assert!(points.len() <= 4, "{points:?}");
+            for [a, b] in expected
+                .into_iter()
+                .filter(|[x, _]| !file.starts_with("0002") || *x > 690)
+            {
+                assert!(
+                    points.iter().any(|[x, y]| x.abs_diff(a) <= 5 && y.abs_diff(b) <= 5),
+                    "{file} {a},{b} {points:?}"
+                );
+            }
         }
     }
 
     #[test]
-    fn unsupported_frames_give_no_advice() {
-        assert!(analyze_bgr(&[]).is_none());
-        assert!(analyze_preparation(&load("0007-FindNext.png")).is_none());
-        assert!(analyze_preparation(&load("0043-VictoryReturnHome.png")).is_none());
-    }
-
-    #[test]
-    fn mirrored_and_balanced_layouts_follow_the_visible_targets() {
-        let image = load("0046-PrepFindNext.png");
-        let original = image.raw_data().unwrap();
-        let mut mirrored = original.to_vec();
-        for row in mirrored.as_chunks_mut::<3>().0.as_chunks_mut::<1280>().0 {
-            row.reverse();
+    fn live_and_offline_inspection_agree_on_preparation_frames() {
+        for (file, expected) in [
+            ("0002-FindUnit.png", Some(Side::Right)),
+            ("0007-FindNext.png", Some(Side::Right)),
+            ("0046-PrepFindNext.png", Some(Side::Left)),
+            ("0006-FindUnit-SuperDragon.png", None),
+            ("0020-EventUnits.png", None),
+            ("0029-BattleOpening.png", None),
+            ("0031-BattleOpeningEn.png", None),
+        ] {
+            let image = load(file);
+            let live = analyze_preparation(&image).unwrap();
+            assert_eq!(live.side, expected, "{file}");
+            assert!(!live.reason.is_empty());
+            let offline = crate::battlefield::analyze(&image, &[], true);
+            assert_eq!(live.side, offline.side);
+            assert!(offline.summary.starts_with(&live.reason));
         }
-        let advice = analyze_bgr(&mirrored).unwrap();
-        assert_eq!(advice.side, Side::Right);
-        assert_eq!(advice.targets.len(), 4);
-        let first = 200 * 1280 * 3;
-        mirrored[..first].copy_from_slice(&original[..first]);
-        let partial = analyze_bgr(&mirrored).unwrap();
-        assert_eq!(partial.targets.len(), 3);
-        assert!(partial.targets.iter().all(|point| point[0] > 690));
-        let top = 360 * 1280 * 3;
-        mirrored[..top].copy_from_slice(&original[..top]);
-        assert!(analyze_bgr(&mirrored).is_none());
+        assert!(centers_bgr(&[]).is_none());
+        assert!(analyze_preparation(&MaaImageBuffer::new().unwrap()).is_none());
     }
 }
