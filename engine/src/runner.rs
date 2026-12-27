@@ -168,9 +168,22 @@ fn controller_config(discovered: &serde_json::Value) -> Result<String> {
 
 impl AdbConnection {
     fn connect(&self) -> Result<Controller> {
+        // Setting and resetting wm size both require a fresh MaaTouch binding.
+        // On network phones, avoid transferring several full frames to compare
+        // codecs on each binding. USB and local emulators keep the SDK default.
+        if let Some(method) = network_capture(&self.device) {
+            if let Ok(controller) = self.connect_with(method) {
+                return Ok(controller);
+            }
+        }
+        self.connect_with(maa_framework::sys::MaaAdbScreencapMethod_Default as _)
+    }
+
+    fn connect_with(&self, screencap: u64) -> Result<Controller> {
         let device = &self.device;
         let config = controller_config(&device.config)?;
         let controller = AdbControllerBuilder::new(device.adb_path.to_str().ok_or("adb 路径无效")?, &device.address)
+            .screencap_methods(screencap)
             // LongPress silently degrades to Click with AdbShell.
             .input_methods(maa_framework::sys::MaaAdbInputMethod_Maatouch as _)
             .config(&config)
@@ -182,6 +195,12 @@ impl AdbConnection {
         }
         Ok(controller)
     }
+}
+
+fn network_capture(device: &AdbDevice) -> Option<u64> {
+    let endpoint = device.address.parse::<std::net::SocketAddr>().ok()?;
+    let method = u64::from(maa_framework::sys::MaaAdbScreencapMethod_EncodeToFileAndPull);
+    (endpoint.port() != 0 && !endpoint.ip().is_loopback() && device.screencap_methods & method != 0).then_some(method)
 }
 
 pub struct ScreenSize {
@@ -849,6 +868,19 @@ mod tests {
             screencap_methods: 0,
             input_methods: 0,
             config: serde_json::json!({}),
+        }
+    }
+
+    #[test]
+    fn only_supported_network_phones_skip_the_capture_benchmark() {
+        let method = u64::from(maa_framework::sys::MaaAdbScreencapMethod_EncodeToFileAndPull);
+        let mut phone = device("192.0.2.1:5555", "phone");
+        assert_eq!(super::network_capture(&phone), None);
+        phone.screencap_methods = method | 2;
+        assert_eq!(super::network_capture(&phone), Some(method));
+        for address in ["serial", "127.0.0.1:5555", "[::1]:5555", "192.0.2.1:0"] {
+            phone.address = address.into();
+            assert_eq!(super::network_capture(&phone), None);
         }
     }
 
