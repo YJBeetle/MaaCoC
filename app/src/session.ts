@@ -7,9 +7,11 @@ export function selectAddress(devices: DeviceItem[], preferred: string | null) {
 
 export function requireDevice(devices: DeviceItem[], preferred: string | null) {
   const address = selectAddress(devices, preferred);
+  if (preferred && !devices.some(d => d.address === preferred)) {
+    throw new Error(`首选设备 ${preferred} 离线，请恢复 ADB 连接后重试`);
+  }
   if (!devices.length) throw new Error("未检测到设备，请检查 ADB 连接");
   if (!address) throw new Error("请在设置中选择要连接的设备");
-  if (!devices.some(d => d.address === address)) throw new Error(`首选设备 ${address} 离线，请在设置中重新选择`);
   return address;
 }
 

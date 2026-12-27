@@ -209,7 +209,7 @@ export class SettingsPage {
     if (preferred && !selected) options.unshift({ value: preferred, label: preferred });
     if (!preferred && options.length) options.unshift({ value: "", label: "请选择设备" });
     const hint = connected ? "断开连接后可切换设备。" : offline
-      ? "首选设备离线，请刷新列表或手动选择其他设备。"
+      ? "首选设备离线。恢复 ADB 连接后可直接重试，无需重新选择。"
       : preferred ? "连接时只使用指定的设备。" : "选择要连接的手机，再点击右上角连接设备。";
     const select = this.syncSelect("f-device", "首选设备", hint, options, preferred ?? "",
       value => { if (value) void this.persist({ preferredDevice: value }); }, "未检测到设备");

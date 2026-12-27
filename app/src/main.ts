@@ -245,7 +245,7 @@ async function connect() {
     state.status = await api.connect();
     state.nodes = await api.nodes();
   } catch (err) {
-    state.error = String(err);
+    state.error = err instanceof Error ? err.message : String(err);
   } finally {
     linking = false;
     render();

@@ -6,7 +6,10 @@ import { selectAddress, requireDevice, SettingsQueue, mergeSettings } from "../s
 test("只有另一台设备在线时，保留首选地址且不连接", () => {
   const list = [{ label: "same model", address: "10.0.0.16:5555" }];
   assert.equal(selectAddress(list, "10.0.0.1"), "10.0.0.1");
-  assert.throws(() => requireDevice(list, "10.0.0.1"), /离线/);
+  for (const devices of [[], list]) {
+    assert.throws(() => requireDevice(devices, "10.0.0.1"), { message: "首选设备 10.0.0.1 离线，请恢复 ADB 连接后重试" });
+  }
+  assert.equal(requireDevice(list, list[0].address), list[0].address);
   assert.throws(() => requireDevice([], null), /ADB/);
   assert.equal(requireDevice(list, null), list[0].address);
   list.push({ ...list[0], address: "second" });
