@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import publish_release as release
 
@@ -23,6 +23,9 @@ class Gate(unittest.TestCase):
             path.parent.mkdir(parents=True)
             path.write_bytes(path.name.encode())
         self.draft = None
+        self.visible = lambda draft: draft
+        self.creates = 0
+        self.patches = 0
         self.uploads = []
         self.published = False
         self.commit = "abc"
@@ -32,11 +35,14 @@ class Gate(unittest.TestCase):
         mock = patch.object(release, "gh", self.fake_gh)
         mock.start()
         self.addCleanup(mock.stop)
+        self.sleep = self.enterContext(patch.object(release, "sleep"))
 
     def fake_gh(self, *args):
         if "--paginate" in args:
-            return json.dumps([[self.draft]] if self.draft else [[]])
+            visible = self.visible(self.draft) if self.draft else None
+            return json.dumps([[visible]] if visible else [[]])
         if args[:2] == ("release", "create"):
+            self.creates += 1
             self.assertIn("--draft", args)
             self.assertIn("--verify-tag", args)
             self.draft = dict(tag_name=args[2], draft=True, id=1, assets=[], body=args[args.index("--notes")+1])
@@ -57,6 +63,7 @@ class Gate(unittest.TestCase):
             return self.commit
         else:
             self.assertEqual(args, ("api", "--method", "PATCH", "repos/a/b/releases/1", "-F", "draft=false"))
+            self.patches += 1
             self.published = True
             self.draft["draft"] = False
 
@@ -65,6 +72,7 @@ class Gate(unittest.TestCase):
 
     def test_complete_and_never_overwrite_published(self):
         self.run_gate()
+        self.sleep.assert_not_called()
         self.assertTrue(self.published)
         self.assertEqual(len(self.draft["assets"]), 5)
         self.assertIn("AppImage", self.draft["body"])
@@ -72,6 +80,69 @@ class Gate(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.run_gate()
         self.assertEqual(self.uploads, [[self.dmg.name, self.exe.name, self.deb.name, self.appimage.name, "SHA256SUMS"]])
+
+    def test_delayed_draft_and_upload_only_retry_reads(self):
+        def pending(draft, **fields):
+            first, *rest = draft["assets"]
+            return dict(draft, assets=[dict(first, **fields), *rest])
+
+        views = iter([
+            lambda d: None, lambda d: None, lambda d: d,  # creation
+            lambda d: None, lambda d: dict(d, assets=d["assets"][:-1]),
+            lambda d: pending(d, state="starter"), lambda d: pending(d, digest=None),
+            lambda d: d,
+        ])
+        self.visible = lambda draft: next(views)(draft)
+        self.run_gate()
+        self.assertEqual(self.sleep.call_args_list, [call(n) for n in (1, 2, 1, 2, 4, 8)])
+        self.assertEqual((self.creates, len(self.uploads), self.patches), (1, 1, 1))
+
+    def test_missing_draft_times_out_without_recreating(self):
+        self.visible = lambda draft: None
+        with self.assertRaisesRegex(RuntimeError, "未找到本次草稿"):
+            self.run_gate()
+        self.assertEqual(self.sleep.call_args_list, [call(n) for n in (1, 2, 4, 8, 16)])
+        self.assertEqual((self.creates, len(self.uploads), self.patches), (1, 0, 0))
+
+    def test_foreign_draft_after_delay_stops_before_upload(self):
+        self.visible = lambda draft: dict(draft, body="another workflow") if self.sleep.called else None
+        with self.assertRaisesRegex(RuntimeError, "拒绝覆盖"):
+            self.run_gate()
+        self.sleep.assert_called_once_with(1)
+        self.assertEqual((self.creates, len(self.uploads), self.patches), (1, 0, 0))
+
+    def test_missing_assets_time_out_without_reuploading(self):
+        self.visible = lambda draft: dict(draft, assets=[])
+        with self.assertRaisesRegex(RuntimeError, "不完整"):
+            self.run_gate()
+        self.assertEqual(self.sleep.call_args_list, [call(n) for n in (1, 2, 4, 8, 16)])
+        self.assertEqual((self.creates, len(self.uploads), self.patches), (1, 1, 0))
+        self.assertTrue(self.draft["draft"])
+
+    def test_invalid_draft_or_assets_after_upload_stop_immediately(self):
+        for field, value, reason in [
+            ("id", 2, "草稿已变化"), ("body", "foreign", "拒绝覆盖"), ("draft", False, "拒绝覆盖"),
+            ("name", "other.zip", "意外附件"), ("name", self.exe.name, "重复附件"),
+            ("size", 1, "大小"), ("digest", "sha256:" + "0" * 64, "摘要"),
+        ]:
+            with self.subTest(field=field, value=value):
+                self.draft = None
+                self.uploads.clear()
+                self.creates = 0
+
+                def visible(draft):
+                    if not self.uploads:
+                        return draft
+                    if field in draft:
+                        return {**draft, field: value}
+                    first, *rest = draft["assets"]
+                    return dict(draft, assets=[{**first, field: value}, *rest])
+
+                self.visible = visible
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.run_gate()
+                self.sleep.assert_not_called()
+                self.assertEqual((self.creates, len(self.uploads), self.patches), (1, 1, 0))
 
     def test_linux_requires_both_formats_before_drafting(self):
         for path in [self.appimage, self.deb]:
@@ -129,6 +200,8 @@ class Gate(unittest.TestCase):
         self.interrupt = True
         with self.assertRaisesRegex(RuntimeError, "中断"):
             self.run_gate()
+        self.sleep.assert_not_called()
+        self.assertEqual((self.creates, len(self.uploads), self.patches), (1, 1, 0))
         self.assertTrue(self.draft["draft"])
         self.interrupt = False
         self.run_gate()

@@ -5,6 +5,12 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from time import sleep
+
+
+# Only retry reads after a successful write. One immediate check, then
+# at most 31 seconds of backoff per stage.
+VISIBILITY_DELAYS = (1, 2, 4, 8, 16)
 
 
 def gh(*args):
@@ -53,16 +59,41 @@ def publish(root, repo, tag, sha, run_id):
             return None
         if len(matches) != 1 or not matches[0]["draft"] or (matches[0]["body"] or "").replace("\r\n", "\n").strip() != body:
             raise RuntimeError("已有公开版本或其他草稿，拒绝覆盖")
+        names = [asset["name"] for asset in matches[0]["assets"]]
+        if len(names) != len(set(names)) or any(name not in expected for name in names):
+            raise RuntimeError("草稿中含有意外附件或重复附件")
         return matches[0]
+
+    def wait_for_visibility(previous=None):
+        reason = "未找到本次草稿"
+        for delay in (0, *VISIBILITY_DELAYS):
+            if delay:
+                print(f"{reason}，{delay} 秒后重新查询", file=sys.stderr)
+                sleep(delay)
+            current = find_release()
+            if current is None:
+                reason = "未找到本次草稿"
+                continue
+            if previous is None:
+                return current
+            if current["id"] != previous["id"]:
+                raise RuntimeError("草稿已变化")
+            complete = uploaded(current["assets"])
+            for name, (size, digest) in complete.items():
+                wanted_size, wanted_digest = expected[name]
+                if size != wanted_size or (digest is not None and digest != wanted_digest):
+                    raise RuntimeError(f"附件大小或摘要不一致，保留草稿：{name}")
+            if len(current["assets"]) == len(expected) and complete == expected:
+                return current
+            reason = "安装包或校验文件不完整"
+        raise RuntimeError(f"{reason}，保留草稿以便重试")
 
     verify_tag()
     draft = find_release()
     if draft is None:
         gh("release", "create", tag, "--repo", repo, "--verify-tag", "--draft", "--title", tag,
            "--notes", body, *(["--prerelease"] if "-" in tag else []))
-        draft = find_release()
-    if not draft or any(asset["name"] not in expected for asset in draft["assets"]):
-        raise RuntimeError("未找到本次草稿或草稿中含有意外附件")
+        draft = wait_for_visibility()
 
     # --clobber deletes the old attachment before uploading its replacement.
     # Preserve already verified files if a previous attempt was interrupted.
@@ -70,11 +101,7 @@ def publish(root, repo, tag, sha, run_id):
     pending = [str(path) for path in files if complete.get(path.name) != expected[path.name]]
     if pending:
         gh("release", "upload", tag, "--repo", repo, "--clobber", *pending)
-    verified = find_release()
-    if not verified or verified["id"] != draft["id"]:
-        raise RuntimeError("草稿已变化")
-    if len(verified["assets"]) != len(expected) or uploaded(verified["assets"]) != expected:
-        raise RuntimeError("安装包或校验文件不完整，保留草稿以便重试")
+    wait_for_visibility(draft)
     verify_tag()
     gh("api", "--method", "PATCH", f"{api}/{draft['id']}", "-F", "draft=false")
 
