@@ -75,6 +75,15 @@ const SCRIPT: Array<Partial<NodeEvent> & { at: number; node: string; kind: strin
 export function createMockApi(): EngineApi {
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let clanReads = 0;
+  const side = new URLSearchParams(location.search).get("placement");
+  if (side === "left" || side === "right" || side === "fallback") settings.strategy = "smart-spread";
+  function samplePlacement(): Status["placement"] {
+    if (settings.strategy !== "smart-spread" || settings.tactics.enabled) return null;
+    if (side === "fallback") return { side: null, warehouses: 2, points: [], reason: "两侧可见仓库数量相差不足两座" };
+    return side === "left"
+      ? { side, warehouses: 5, points: [[220, 230], [150, 310], [220, 390]], reason: "左侧有 3 座仓库靠近可投放位置" }
+      : { side: "right", warehouses: 5, points: [[1060, 230], [1130, 310], [1060, 390]], reason: "右侧有 3 座仓库靠近可投放位置" };
+  }
   if (new URLSearchParams(location.search).get("army") === "sample") settings.army = structuredClone(sampleArmy);
   let status: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "" };
   if (new URLSearchParams(location.search).get("cards") === "sample") {
@@ -104,7 +113,7 @@ export function createMockApi(): EngineApi {
   if (new URLSearchParams(location.search).get("metrics") === "sample") {
     settings.lootFilter = { ...settings.lootFilter, enabled: true };
     status.metrics = {
-      strategy: "spells-first", startedAtMs: Date.now() - 2460000,
+      strategy: settings.strategy, startedAtMs: Date.now() - 2460000,
       hourly: [{ hourMs: Math.floor(Date.now() / 3600000) * 3600000, net: [4176000, 5605456, 63720] }],
       active: true, elapsedMs: 2460000, battles: 14, averageSearchMs: 17400, averageBattleMs: 121000,
       lootReads: 31, lootAttempts: 38, skips: 19, unreadableSkips: 2, retries: 5, failures: 1, recoveries: 1, reconnects: 1,
@@ -143,7 +152,7 @@ export function createMockApi(): EngineApi {
     async history() {
       const m = status.metrics;
       if (!m?.startedAtMs) return [];
-      return (["spells-first", "units-first"] as const).map((strategy, index) => ({ ...m, strategy, active: false, startedAtMs: m.startedAtMs! - (index + 1) * 86400000,
+      return ([m.strategy, "units-first"] as const).map((strategy, index) => ({ ...m, strategy, active: false, startedAtMs: m.startedAtMs! - (index + 1) * 86400000,
         hourly: m.hourly?.map(h => ({ ...h, hourMs: h.hourMs - (index + 1) * 86400000 })) }));
     },
     async devices() {
@@ -180,6 +189,7 @@ export function createMockApi(): EngineApi {
       status = {
         ...status,
         phase: settings.autoStart ? "running" : "ready",
+        placement: settings.autoStart ? samplePlacement() : null,
         detail: "界面预览 · 模拟设备",
         panel: "物理 1080×2400 · 当前 1080×1920",
       };
@@ -198,14 +208,14 @@ export function createMockApi(): EngineApi {
       // Exercise feedback during a slow native command without touching a phone.
       if (new URLSearchParams(location.search).get("slowRun") === "1") await new Promise(resolve => setTimeout(resolve, 8000));
       if (new URLSearchParams(location.search).get("startError") === "1") throw new Error("模拟启动失败，请重试");
-      status = { ...status, phase: "running", taskKind: "farming" };
+      status = { ...status, phase: "running", taskKind: "farming", placement: samplePlacement() };
       cursor = 0;
       clock = 0;
       return status;
     },
     async stop() {
       if (new URLSearchParams(location.search).get("slowRun") === "1") await new Promise(resolve => setTimeout(resolve, 8000));
-      status = { ...status, phase: "ready", taskKind: null };
+      status = { ...status, phase: "ready", taskKind: null, placement: null };
       return status;
     },
     async status() {

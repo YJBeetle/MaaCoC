@@ -1,5 +1,6 @@
 import type { MetricsSnapshot, Status } from "../api";
 import { el } from "../dom";
+import { planLabel } from "../strategy";
 import "./stats-page.css";
 import { sessionTrend } from "./session-trend.ts";
 
@@ -80,9 +81,8 @@ function dailyReport(history: MetricsSnapshot[]) {
 }
 
 function strategyName(run: MetricsSnapshot) {
-  const labels = { "spells-first": "法术优先", "units-first": "兵种优先", "left-spread": "左侧分散投放", "air-probe": "气球探路" };
   if (!run.strategy) return "策略未记录";
-  return run.customTactics ? `自定义 · ${labels[run.strategy]}` : labels[run.strategy];
+  return planLabel(run.strategy, !!run.customTactics, "自定义");
 }
 
 function strategyReport(history: MetricsSnapshot[]) {

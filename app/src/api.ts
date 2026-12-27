@@ -1,3 +1,6 @@
+import type { Strategy } from "./strategy";
+export type { Strategy };
+
 export interface ArmyCard { id: string; group: string; name: string; preview: string; }
 export interface ArmyPlan { entries: { id: string; count: number }[]; }
 
@@ -111,14 +114,19 @@ export interface Status {
   currentNode: string;
   /** Physical and current panel size, as `wm size` reports them. */
   panel: string;
+  /** Actual deployment decision on the stable, zoomed frame, independent of loot filtering. */
+  placement?: {
+    side: "left" | "right" | null;
+    reason: string;
+    points: [number, number][];
+    warehouses: number;
+  } | null;
   latestLoot?: {
     room?: [number, number, number] | null;
     advice?: { side: "left" | "right" | null; reason: string } | null;
     amounts: [number, number, number] | null; decision: "retry" | "unreadable" | "attack" | "skip" | "skipLimit"; skips: number; maxSkips: number } | null;
   resources?: (ResourceReading | null)[];
 }
-
-export type Strategy = "spells-first" | "units-first" | "left-spread" | "air-probe";
 
 export interface TacticStep { card: string; count: number; x: number; y: number; delayMs: number; intervalMs: number; }
 export interface Tactics { enabled: boolean; prepareCamera: boolean; steps: TacticStep[]; }

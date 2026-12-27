@@ -38,7 +38,7 @@ export class TacticsEditor {
     const plan = settings.tactics;
     const locked = busy || this.saving;
     this.current = Math.max(0, Math.min(this.current, plan.steps.length - 1));
-    const key = JSON.stringify([plan, settings.army, locked, cards.length, this.current, !!this.image, this.canFreeze()]);
+    const key = JSON.stringify([plan, settings.strategy, settings.army, locked, cards.length, this.current, !!this.image, this.canFreeze()]);
     if (key === this.key) return;
     this.key = key;
     const toolbar = el("div", { class: "army-toolbar" });
@@ -87,7 +87,10 @@ export class TacticsEditor {
     });
     workspace.append(side, view);
     const help = el("p", { text: busy ? "流程运行中，停止后可编辑战术。" :
-      "选择步骤后点击网格定位。按 1280 × 720 固定坐标投放，灰色区域不可选。不可用卡牌会跳过，剩余卡牌沿用通用策略。" });
+      "选择步骤后点击网格定位。按 1280 × 720 固定坐标投放，灰色区域不可选。不可用卡牌会跳过。" });
+    if (settings.strategy === "smart-spread") {
+      help.append(plan.enabled ? "自定义战术已启用，智能选边不生效。" : "启用自定义战术后将暂停智能选边。");
+    } else if (!busy) help.append("剩余卡牌沿用通用策略。");
     this.element.replaceChildren(toolbar, help, this.preview.element, workspace);
     const selected = side.querySelector<HTMLElement>('[aria-pressed="true"]');
     if (selected) side.scrollTop = selected.offsetTop - side.clientHeight / 2;

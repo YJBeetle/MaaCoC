@@ -1,5 +1,6 @@
 import type { ArmyCard, Settings, TacticStep } from "../api";
-import { parseShareText, presetName, shareText, type SharedPlan } from "../army-share.ts";
+import { parseShareText, shareText, type SharedPlan } from "../army-share.ts";
+import { planLabel, presetHints } from "../strategy.ts";
 import { el } from "../dom.ts";
 import { cardName } from "./army-tools.ts";
 
@@ -28,11 +29,16 @@ function comparison(current: Settings, next: SharedPlan, cards: ArmyCard[]) {
   const diff = comparePlans(current, next);
   const body = el("div", { class: "share-diff" });
   const change = (from: string, to: string) => from === to ? to : from + " → " + to;
-  const mode = (plan: SharedPlan) => plan.tactics.enabled ? "自定义战术 · " + presetName(plan.strategy) : presetName(plan.strategy);
+  const mode = (plan: SharedPlan) => planLabel(plan.strategy, plan.tactics.enabled);
   const camera = (plan: SharedPlan) => plan.tactics.prepareCamera ? "先调整镜头" : "使用当前镜头";
   const heading = el("h2", { text: "导入预览" });
   heading.append(el("span", { class: "muted", text: "本地 → 导入" }));
   body.append(heading, el("p", { text: "投放策略 · " + change(mode(current), mode(next)) }));
+  if (next.strategy === "smart-spread") {
+    body.append(el("p", { class: "muted", text: next.tactics.enabled
+      ? "自定义步骤按固定坐标执行。关闭自定义战术后才会自动选边。"
+      : presetHints[next.strategy] + "。" }));
+  }
   if (next.army) {
     const count = diff.cards.filter(c => c.before !== c.after).length;
     body.append(el("p", { class: "muted", text: `卡组 · ${next.army.entries.length} 种，${count} 种数量有变化` }));

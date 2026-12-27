@@ -1,18 +1,14 @@
-import type { ArmyCard, ArmyPlan, Settings, Strategy } from "./api";
+import type { ArmyCard, ArmyPlan, Settings } from "./api";
 import { cardName } from "./pages/army-tools.ts";
+import { planLabel, STRATEGIES } from "./strategy.ts";
 import { validateTactics } from "./tactics.ts";
+export { presetName } from "./strategy.ts";
 
 export type SharedPlan = Pick<Settings, "strategy" | "tactics"> & { army?: ArmyPlan };
 type FullPlan = Pick<Settings, "army" | "strategy" | "tactics">;
 
 const ARMY = "MC2:";
 const TACTICS = "MT1:";
-const STRATEGIES: Strategy[] = ["spells-first", "units-first", "left-spread", "air-probe"];
-const LABELS: Record<Strategy, string> = {
-  "spells-first": "法术优先", "units-first": "兵种优先", "left-spread": "左侧分散投放", "air-probe": "气球探路",
-};
-
-export function presetName(strategy: Strategy): string { return LABELS[strategy]; }
 
 // These indices are part of the share format: append new names, never reorder.
 const NAMES: Record<string, string[]> = {
@@ -95,7 +91,8 @@ function decodePlan(code: string, cards: ArmyCard[]): SharedPlan {
   if ((!full && !code.startsWith(TACTICS)) || code.length > 8000) throw new Error("分享码格式或版本不支持");
   const fields = code.slice((full ? ARMY : TACTICS).length).split(":");
   const sum = fields.pop();
-  if (fields.length !== (full ? 3 : 2) || !/^[0-3]$/.test(fields[0]) || checksum(fields.join(":")) !== sum) {
+  const strategy = STRATEGIES.find((_, index) => String(index) === fields[0]);
+  if (fields.length !== (full ? 3 : 2) || !strategy || checksum(fields.join(":")) !== sum) {
     throw new Error("分享码已损坏");
   }
 
@@ -120,7 +117,7 @@ function decodePlan(code: string, cards: ArmyCard[]): SharedPlan {
   }) : [];
   const tactics = { enabled: !!(Number(flags) & 1), prepareCamera: !!(Number(flags) & 2), steps };
   validateTactics(tactics, cards);
-  const plan: SharedPlan = { strategy: STRATEGIES[Number(fields[0])], tactics };
+  const plan: SharedPlan = { strategy, tactics };
   if (full) {
     const entries = fields[1].split(",").map(token => {
       if (!/^[uesvq][0-9a-z]+\.[0-9a-z]+$/.test(token)) throw new Error("卡牌格式无效");
@@ -150,7 +147,7 @@ export function shareText(plan: SharedPlan, cards: ArmyCard[], name?: string): s
   const title = name?.replace(/\s+/g, " ").trim().slice(0, 80).replace(/(M[CT]\d+):/gi, "$1：");
   const entries = plan.army?.entries;
   const lines = ["MaaCoC · " + (title || (entries?.length ? "配兵与战术" : "战术分享"))];
-  lines.push(presetName(plan.strategy) + (entries?.length ? "" : " · 仅战术，保留当前配兵"));
+  lines.push(planLabel(plan.strategy, plan.tactics.enabled) + (entries?.length ? "" : " · 仅战术，保留当前配兵"));
   if (entries?.length) lines.push(entries.map(e => label(e.id, e.count)).join("、"));
   const { enabled, prepareCamera, steps } = plan.tactics;
   if (steps.length) {

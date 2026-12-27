@@ -2,7 +2,7 @@ import type { Frame, NodeEvent, Settings, Status } from "../api";
 import { eventLabel, eventValue, formatUptime } from "../api";
 import { el } from "../dom";
 import { DevicePreview } from "../device-preview";
-import { BattlePanel, runStage, strategyLabel } from "../battle-panel";
+import { BattlePanel, placementSummary, runStage, strategyLabel } from "../battle-panel";
 import "./run-page.css";
 
 interface RunPageState {
@@ -22,6 +22,8 @@ export class RunPage {
   private readonly battle = new BattlePanel();
   private state: RunPageState | null = null;
   private readonly preview = new DevicePreview();
+  private readonly placement = el("div", { class: "run-placement", role: "status" });
+  private placementKey = "";
   private readonly loot = el("div", { class: "opponent-loot" });
   private lootKey = "";
   private readonly resources = el("div", { class: "resource-readings" });
@@ -105,9 +107,21 @@ export class RunPage {
     this.preview.render(state);
     this.battle.render(connected && !army && state.runAction !== "starting" ? state.status : {});
     this.renderTimeline(state);
+    const placement = state.runAction === "starting" ? null : placementSummary(state.status, state.settings);
+    this.placement.hidden = !placement;
+    const placementKey = JSON.stringify(placement);
+    if (placement && this.placementKey !== placementKey) {
+      this.placement.replaceChildren(
+        el("strong", { text: placement.heading }),
+        el("span", { text: placement.counts, title: placement.coordinates }),
+        el("span", { text: placement.reason }),
+      );
+    }
+    this.placementKey = placementKey;
     const loot = state.status.latestLoot;
     this.loot.hidden = !loot;
-    const lootKey = JSON.stringify(loot);
+    const showAdvice = state.settings.strategy !== "smart-spread" || state.settings.tactics.enabled;
+    const lootKey = JSON.stringify([loot, showAdvice, lootFilter.adaptToStorage, stopWhenFull]);
     if (loot && this.lootKey !== lootKey) {
       this.lootKey = lootKey;
       const amounts = el("dl", { class: "loot-amounts" });
@@ -134,8 +148,8 @@ export class RunPage {
         el("div", { class: "loot-decision", text: decision }),
         ...(lootFilter.adaptToStorage && stopWhenFull && !loot.room
           ? [el("div", { class: "loot-decision", text: "余量未确认，按原门槛筛选" })] : []),
-        ...(loot.advice ? [el("div", { class: "loot-decision",
-          text: loot.advice.side ? `建议从${loot.advice.side === "left" ? "左" : "右"}侧进攻 · 仅供参考` : "方向不明确 · 保留原预设",
+        ...(showAdvice && loot.advice ? [el("div", { class: "loot-decision",
+          text: loot.advice.side ? `建议从${loot.advice.side === "left" ? "左" : "右"}侧进攻 · 仅供参考` : "方向不明确 · 仅供参考",
           title: loot.advice.reason + "。实际投放仍按当前战术执行。" })] : []),
       );
     }
@@ -165,7 +179,7 @@ export class RunPage {
 
     const right = el("div", { class: "run-right card bordered" });
     const summary = el("div", { class: "status-card" });
-    summary.append(this.resources, this.loot, this.income);
+    summary.append(this.placement, this.resources, this.loot, this.income);
     right.append(this.overview, summary);
     grid.append(left, right, this.logs);
     return grid;

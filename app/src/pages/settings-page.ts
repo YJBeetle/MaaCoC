@@ -1,5 +1,6 @@
 import type { DeviceItem, Settings, Strategy, LootFilter, Status, Paths } from "../api";
 import { DEFAULT_SETTINGS } from "../api";
+import { presetHints, presetName, STRATEGIES } from "../strategy";
 import { el } from "../dom";
 import { type ThemeMode } from "../theme";
 import type { SettingsPatch } from "../session";
@@ -54,6 +55,8 @@ const THEME_MODES: Option[] = [
   { value: "light", label: "浅色" },
   { value: "dark", label: "深色" },
 ];
+
+const STRATEGY_OPTIONS = STRATEGIES.map(value => ({ value, label: presetName(value) }));
 
 const groups = [
   ["device", "设备", "devices", "设备连接", ["device", "autostart", "size"]],
@@ -341,15 +344,19 @@ export class SettingsPage {
       this.syncNumber(`f-loot-${id}`, title, loot[key], key === "maxSkips" ? 1 : 0, key === "maxSkips" ? 1000 : 1000000000, key, busy || !loot.enabled);
     }
 
+    const smart = state.settings.strategy === "smart-spread";
+    const hint = smart
+      ? "缩小镜头后，等居中画面稳定，再按仓库分布和可投放位置选边。判断不清时从左侧分散投放。无需开启收益筛选。"
+      : presetHints[state.settings.strategy] + "。";
     const strategy = this.syncSelect(
-      "f-strategy", "投放策略", "停止后切换，下一次开始生效。分散预设会缩小、拖动画面后在左侧多点投放。",
-      [{ value: "spells-first", label: "法术优先" }, { value: "units-first", label: "兵种优先" }, { value: "left-spread", label: "左侧分散投放" }, { value: "air-probe", label: "气球探路 + 分散投放" }],
+      "f-strategy", "投放策略", "停止后切换，下次开始生效。" + hint,
+      STRATEGY_OPTIONS,
       state.settings.strategy, (value) => void this.persist({ strategy: value as Strategy }), "—",
     );
     if (strategy) strategy.disabled = busy;
     const tactics = state.settings.tactics;
     this.fieldOf("f-tactics", "自定义战术", tactics.enabled
-      ? `已启用 ${tactics.steps.length} 个步骤。执行后按所选策略投放剩余卡牌。`
+      ? `已启用 ${tactics.steps.length} 个步骤。` + (smart ? "按固定坐标投放，智能选边不生效。可在配卡页关闭自定义战术。" : "执行后按所选策略投放剩余卡牌。")
       : "未启用。可在配卡页的战术选项卡中设置投放顺序和位置。");
     const fullStop = this.syncSwitch("f-full-stop", "满仓后停止刷资源", "金币、圣水和黑油全部达到容量时停止；无法读取时提示并继续。", state.settings.stopWhenFull, (v) => void this.persist({ stopWhenFull: v }));
     if (fullStop) fullStop.toggleAttribute("disabled", busy);

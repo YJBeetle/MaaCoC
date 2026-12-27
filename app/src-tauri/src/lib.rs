@@ -110,6 +110,7 @@ pub struct Status {
     /// The panel's physical and current size, as `wm size` reports them.
     pub panel: String,
     pub latest_loot: Option<maacoc_engine::loot::OpponentLoot>,
+    pub placement: Option<maacoc_engine::adaptive::Placement>,
     pub resources: [Option<maacoc_engine::storage::ResourceReading>; 3],
 }
 
@@ -824,6 +825,7 @@ fn status_of(inner: &Inner) -> Status {
         current_node: inner.events.back().map(|e| e.label().to_string()).unwrap_or_default(),
         panel: inner.panel.clone(),
         latest_loot: inner.runner.as_ref().and_then(|r| r.latest_loot()),
+        placement: inner.runner.as_ref().and_then(|r| r.latest_placement()),
         resources: inner.runner.as_ref().map(|r| r.storage_readings()).unwrap_or([None; 3]),
     }
 }
@@ -985,7 +987,16 @@ fn drain_events(inner: &mut Inner) {
     if inner.task == Some(TaskKind::Farming) {
         if let Some(runner) = inner.runner.as_ref() {
             inner.metrics.resources(runner.storage_readings());
-            if let Some(advice) = inner.metrics.loot(runner.latest_loot()) {
+            let advice = inner.metrics.loot(runner.latest_loot());
+            if fresh.iter().any(|e| {
+                e.hit && !e.error && e.kind == "action" && matches!(e.node.as_str(), "SmartConfirm" | "SmartFallback")
+            }) {
+                if let Some(placement) = runner.latest_placement() {
+                    let report = serde_json::to_string(&placement).unwrap_or_default();
+                    inner.log(|log| log.message("placement", &report));
+                }
+            }
+            if let Some(advice) = advice {
                 use maacoc_engine::scouting::Side;
                 let side = match advice.side {
                     Some(Side::Left) => "建议左侧",

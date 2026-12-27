@@ -58,6 +58,11 @@
 .run-overview > strong { font-size: clamp(17px, 1.7vw, 22px); font-weight: 500; }
 .run-overview.is-running > strong { color: var(--md-sys-color-primary); }
 .run-grid .status-card { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.run-placement:not([hidden]) {
+  display: grid; gap: 3px; padding: var(--run-gap) var(--run-inset);
+  border-bottom: 1px solid var(--run-line); color: var(--run-muted); font-size: 12px; line-height: 1.5;
+}
+.run-placement strong { font-weight: 500; font-size: 14px; color: var(--md-sys-color-primary); }
 .resource-readings, .opponent-loot, .run-income { padding: var(--run-gap) var(--run-inset); }
 .run-section-title, .loot-heading { color: var(--run-muted); font-size: 13px; }
 .resource-row {

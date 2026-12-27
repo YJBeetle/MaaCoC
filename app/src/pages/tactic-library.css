@@ -23,7 +23,7 @@
   color: var(--md-sys-color-primary); border-color: currentColor;
   background: color-mix(in srgb, var(--md-sys-color-primary) 10%, var(--md-sys-color-surface-container));
 }
-.plan-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.plan-presets { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
 .plan-presets button, .plan-list button {
   display: flex; flex-direction: column; text-align: start; padding: 12px;
   border-radius: 12px; width: 100%; background: var(--md-sys-color-surface-container); font-size: 14px; font-weight: 500;

@@ -54,6 +54,16 @@ test("方案满 32 份时不会覆盖旧方案", () => {
   assert.equal(saved.length, 32);
 });
 
+test("智能选边可独立保存和恢复，切换预设仅关闭自定义而保留步骤", () => {
+  const current = draft();
+  const smart = { ...current, ...usePreset("smart-spread", current.tactics) };
+  const [saved] = addPlan(smart, [], "自动选边", true);
+  assert.equal(saved.strategy, "smart-spread");
+  assert.equal(saved.tactics.enabled, false);
+  assert.deepEqual(saved.tactics.steps, current.tactics.steps);
+  assert.deepEqual(loadPlan(saved), smart);
+});
+
 test("草稿比较忽略对象键顺序，但保留卡组顺序和未启用的步骤", () => {
   const current = draft();
   current.tactics.enabled = false;

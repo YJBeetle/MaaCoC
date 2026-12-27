@@ -40,6 +40,38 @@ const catalog: ArmyCard[] = JSON.parse(readFileSync(new URL("../../assets/army.j
 const step = { card: cards[0].id, count: 3, x: 150, y: 310, delayMs: 1000, intervalMs: 100 };
 const onlyTactics = { strategy: plan.strategy, tactics: { enabled: true, prepareCamera: true, steps: [step] } };
 
+test("智能选边追加为 4，四种已有预设的 MC2 和 MT1 编号均不变", () => {
+  for (const [strategy, full, bare] of [
+    ["spells-first", "MC2:0:u36.5:0;:0i35", "MT1:0:0;:082o"],
+    ["units-first", "MC2:1:u36.5:0;:0afo", "MT1:1:0;:0ims"],
+    ["left-spread", "MC2:2:u36.5:0;:0qaj", "MT1:2:0;:130o"],
+    ["air-probe", "MC2:3:u36.5:0;:1aam", "MT1:3:0;:0zek"],
+    ["smart-spread", "MC2:4:u36.5:0;:1cpw", "MT1:4:0;:18nl"],
+  ] as const) {
+    const preset = { strategy, tactics: plan.tactics };
+    const army = { ...preset, army: plan.army };
+    assert.equal(encodeArmy(army), full);
+    assert.equal(encodePlan(preset), bare);
+    assert.deepEqual(decodeArmy(full, cards), army);
+    assert.deepEqual(parseShareText(bare, []), preset);
+  }
+  // Correct checksums, but the strategy number or tactical flags are invalid.
+  for (const code of ["MT1:5:0;:0td1", "MT1:04:0;:0oc3", "MT1:4:4;:0991"]) {
+    assert.throws(() => parseShareText(code, cards));
+  }
+});
+
+test("智能选边随分享文本导入，自定义步骤启用时标明选边未生效", () => {
+  const smart = { ...plan, strategy: "smart-spread" as const };
+  const text = shareText(smart, cards);
+  assert.match(text, /智能选边（试验）/);
+  assert.deepEqual(parseShareText(text, cards), smart);
+  const custom = { ...smart, tactics: onlyTactics.tactics };
+  const customText = shareText(custom, cards);
+  assert.match(customText, /自定义战术.*智能选边（试验）未启用/);
+  assert.deepEqual(parseShareText(customText, cards), custom);
+});
+
 test("旧版 MC2 码按原字节格式生成和解码", () => {
   const old = "MC2:3:u36.5:0;:1aam";
   const custom = "MC2:3:u36.5:3;u36.3.46.8m.rs.2s:0eez";

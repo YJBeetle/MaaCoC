@@ -1,12 +1,15 @@
 import type { NodeEvent, RecognizedCard, Settings, Status } from "./api";
 import { cardName } from "./pages/army-tools.ts";
 import { el } from "./dom.ts";
+import { planLabel, presetName } from "./strategy.ts";
 
 const stages: Record<string, string> = {
   SetScreen: "设置分辨率", AttackLoop: "识别游戏画面", Main: "启动", Launch: "启动", AttackStart: "寻找对手", FindMatch: "寻找对手",
   AttackStartAgain: "寻找对手", FindNext: "寻找对手", BattleReady: "准备投放",
   AirOpening: "准备气球探路", AirProbeBalloon: "选择探路气球", AirProbe: "分点投放探路气球",
   SpreadZoom: "缩小镜头", SpreadZoomAgain: "缩小镜头", SpreadPan: "移动镜头",
+  SmartInspect: "等待镜头稳定", SmartConfirm: "确认进攻方向",
+  SmartFallback: "回退到左侧分散", SmartReset: "重置选边状态",
   SpreadHeroWait: "等待英雄技能时机", SpreadHeroSkillReady: "确认战斗仍在进行",
   SpreadUnit: "分散投放兵种", SpreadSiege: "投放战车", SpreadHero: "投放英雄", SpreadSpell: "分散投放法术",
   SlideLeft: "准备投放", Deploy: "投放中", FindUnit: "投放兵种", DeployUnit: "投放兵种",
@@ -30,8 +33,8 @@ const stages: Record<string, string> = {
 function nodeName(node: string): string {
   return node.replace(/!$/, "")
     .replace(/^DeploySpell\d+$/, "DeploySpell")
-    .replace(/^SpreadUnit\d+$/, "SpreadUnit")
-    .replace(/^SpreadSpell\d+$/, "SpreadSpell")
+    .replace(/^(?:Spread|Smart)(Unit|Spell)\d+$/, "Spread$1")
+    .replace(/^Smart(Siege|Hero)$/, "Spread$1")
     .replace(/^AirProbe\d+$/, "AirProbe");
 }
 
@@ -58,17 +61,26 @@ function currentNode(status: Status, events: NodeEvent[]) {
   return nodeName(status.currentNode);
 }
 
-const presetLabels = { "units-first": "兵种优先", "spells-first": "法术优先", "left-spread": "左侧分散投放", "air-probe": "气球探路" };
-
 export function strategyLabel(settings: Settings): string {
-  const preset = presetLabels[settings.strategy];
-  return settings.tactics.enabled ? `自定义战术 · ${preset}` : preset;
+  return planLabel(settings.strategy, settings.tactics.enabled);
+}
+
+/** Only the decision on the stable battle frame controls where troops go. */
+export function placementSummary(status: Status, settings: Settings) {
+  const data = status.placement;
+  if (!data || status.phase !== "running" || status.taskKind === "readArmy" || status.taskKind === "applyArmy"
+    || settings.strategy !== "smart-spread" || settings.tactics.enabled) return null;
+  const { side, warehouses, points, reason } = data;
+  const heading = side ? `本场选边 · ${side === "left" ? "左" : "右"}侧进攻` : "本场回退 · 左侧分散投放";
+  const counts = `识别到 ${warehouses} 座仓库` + (side ? ` · ${points.length} 个落点` : "");
+  const coordinates = side ? points.map(([x, y]) => `(${x}, ${y})`).join("、") : "";
+  return { heading, counts, reason, coordinates };
 }
 
 type CardReadings = Pick<Status, "recognizedCards" | "cardsReadAt" | "cardAdvice">;
 
 export function adviceLabel(advice: Status["cardAdvice"]) {
-  return advice ? "建议 · " + presetLabels[advice.strategy] : "";
+  return advice ? "建议 · " + presetName(advice.strategy) : "";
 }
 const heroNames: Record<string, string> = {
   King: "野蛮人之王", Queen: "弓箭女皇", Prince: "亡灵王子", Warden: "大守护者", Mars: "飞盾战神", Duke: "飞龙公爵",

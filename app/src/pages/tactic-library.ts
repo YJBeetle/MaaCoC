@@ -1,15 +1,9 @@
 import type { ArmyCard, SavedPlan, Settings, Strategy, Tactics } from "../api";
-import { presetName } from "../army-share.ts";
+import { planLabel, presetHints, presetName, STRATEGIES } from "../strategy.ts";
 import { el } from "../dom.ts";
 import { cardName } from "./army-tools.ts";
 
 const LIMIT = 32;
-const presets: Record<Strategy, string> = {
-  "spells-first": "先施法，再从左侧集中出兵",
-  "units-first": "从左侧集中出兵，最后施法",
-  "left-spread": "兵种分三路，战车和英雄从中路跟进",
-  "air-probe": "气球在左侧探路，主力随后分散投放",
-};
 
 type Draft = Pick<Settings, "strategy" | "tactics" | "army">;
 
@@ -57,7 +51,7 @@ function button(text: string, click: () => void, cls = "") {
 
 function describe(plan: Draft | SavedPlan) {
   const { strategy, tactics } = plan;
-  return (tactics.enabled ? `自定义 ${tactics.steps.length} 步 · ` : "") + presetName(strategy);
+  return planLabel(strategy, tactics.enabled, `自定义 ${tactics.steps.length} 步`);
 }
 
 /** The library can only patch local settings. Phone operations stay in the army editor. */
@@ -85,10 +79,10 @@ export class TacticLibrary {
     this.save = save;
     const bar = el("div", { class: "plan-heading" });
     bar.append(el("h2", { text: "内置预设" }), this.current);
-    for (const key of Object.keys(presets) as Strategy[]) {
+    for (const key of STRATEGIES) {
       const title = presetName(key);
       const pick = button(title, () => void this.write(() => usePreset(key, this.settings.tactics), `已选用${title}，原有自定义步骤已保留。`));
-      pick.append(el("small", { text: presets[key] }));
+      pick.append(el("small", { text: presetHints[key] }));
       pick.dataset.strategy = key;
       this.presets.append(pick);
     }
