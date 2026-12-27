@@ -528,11 +528,52 @@ mod tests {
     }
 
     #[test]
+    fn late_star_bonus_preempts_storage_and_matchmaking() -> crate::Result<()> {
+        let pipeline: Value = serde_json::from_str(include_str!("../../assets/pipeline/storage.json"))?;
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let runner = crate::Runner::connect(&root.join("assets"), crate::DeviceTarget::Headless, None)?;
+        for (entry, file, expected) in [
+            ("StorageQuickGate", "0075-StarBonusClaimEn.png", "StarBonusClaim"),
+            ("StorageContinue", "0075-StarBonusClaimEn.png", "StarBonusClaim"),
+            ("StorageContinue", "0066-StarBonusClaim.png", "StarBonusClaim"),
+            ("StorageContinue", "0071-MultiplayerEn.png", "FindMatch"),
+        ] {
+            let frame = std::fs::read(root.join("tests/fixtures/frames").join(file))?;
+            let mut selected = None;
+            for next in pipeline[entry]["next"].as_array().unwrap() {
+                let node = next.as_str().unwrap();
+                let trial = crate::trial::trial_node(
+                    runner.resource(),
+                    runner.tasker(),
+                    runner.bus(),
+                    node,
+                    &frame,
+                    None,
+                    None,
+                )?;
+                assert!(trial.error.is_none(), "{file} {}", trial.summary());
+                if trial.hit {
+                    selected = Some(node);
+                    break;
+                }
+            }
+            assert_eq!(selected, Some(expected), "{entry} {file}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_capacities_are_collected_before_the_quick_exit() {
         let pipeline: Value = serde_json::from_str(include_str!("../../assets/pipeline/storage.json")).unwrap();
         assert_eq!(
             pipeline["StorageQuickGate"]["next"],
-            json!(["StorageCapacityMissing", "StorageNotFull", "StorageOpenGold"])
+            json!([
+                "ConnectionLostRetry",
+                "StarBonusClaim",
+                "StorageCapacityMissing",
+                "StorageNotFull",
+                "StorageOpenGold"
+            ])
         );
         assert_eq!(pipeline["StorageCapacityMissing"]["next"], "StorageCollectOpenGold");
         for (index, name) in ["Gold", "Elixir", "Dark"].iter().enumerate() {

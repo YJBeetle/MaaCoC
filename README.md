@@ -20,7 +20,7 @@ MaaCoC is a desktop companion for **Clash of Clans** on Android. It uses [MaaFra
 2. Prepare an army in the game. In MaaCoC, choose your device under **设置 → 设备** (Settings → Device), then click **未连接** in the top right to connect.
 3. Open **挂机** and click **开始刷资源** to start farming. Click **停止刷资源** to stop. MaaCoC temporarily switches the device to 1080 × 1920 and tries to restore its default resolution afterwards.
 
-MaaCoC's desktop interface is in Chinese. We tested storage checks and reloading after inactivity with the game set to both English and Simplified Chinese. Some event dialogs may still need your input.
+MaaCoC's desktop interface is in Chinese. We tested storage checks, reloading after inactivity and collecting the Star Bonus with the game set to English and Simplified Chinese. Some event dialogs may still need your input.
 
 By default, farming stops once gold, elixir and dark elixir are all confirmed full. If a storage value is unreadable, MaaCoC displays a warning and keeps farming.
 

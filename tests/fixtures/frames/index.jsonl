@@ -128,3 +128,7 @@
 {"file":"0074-ChestSnackContinueEn.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"英文战斗糕点已送入临时仓库，点击继续","expected_hit":true}
 {"file":"0074-ChestSnackContinueEn.png","node":"OpenBoxRemaining","width":1280,"height":720,"label":"英文糕点奖励页不能再次开箱","expected_hit":false}
 {"file":"0066-StarBonusClaim.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"胜利之星领取按钮不能当作宝箱奖励继续按钮","expected_hit":false}
+{"file":"0075-StarBonusClaimEn.png","node":"StarBonusClaim","width":1280,"height":720,"label":"英文胜利之星领取按钮优先于背景里的战斗按钮","expected_hit":true}
+{"file":"0075-StarBonusClaimEn.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"英文胜利之星不能误认为糕点奖励","expected_hit":false}
+{"file":"0076-BuilderBiteEn.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"英文建筑工人奖励送入临时仓库后继续","expected_hit":true}
+{"file":"0076-BuilderBiteEn.png","node":"StarBonusClaim","width":1280,"height":720,"label":"英文继续按钮不应触发胜利之星领取","expected_hit":false}
