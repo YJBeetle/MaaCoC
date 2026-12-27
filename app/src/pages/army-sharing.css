@@ -1,0 +1,50 @@
+.army-page .army-sharing {
+  min-height: 0;
+  overflow-y: auto;
+  max-width: 1100px;
+  padding: 20px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.army-sharing .share-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 32px; }
+.share-columns section { min-width: 0; }
+.share-columns label { display: flex; align-items: center; gap: 6px; width: fit-content; }
+.share-columns input { accent-color: var(--md-sys-color-primary); margin: 0; }
+.army-sharing p { margin: 0; }
+.army-sharing .share-columns textarea {
+  display: block;
+  width: 100%;
+  min-height: 110px;
+  resize: vertical;
+  margin-top: 12px;
+  font: 13px/1.6 ui-monospace, monospace;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.army-sharing .army-toolbar { margin: 12px 0 6px; gap: 8px; }
+.share-review { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--md-sys-color-outline-variant); }
+.share-review .army-toolbar { justify-content: space-between; }
+.share-diff { display: grid; gap: 8px; user-select: text; }
+.share-diff h2 { display: flex; align-items: baseline; gap: 12px; margin-bottom: 0; }
+.share-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 6px 18px;
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+.share-cards li { display: flex; align-items: center; gap: 8px; overflow-wrap: anywhere; }
+.share-cards img { width: 34px; height: 34px; }
+.share-cards li span:last-child { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.share-change { color: var(--md-sys-color-primary); }
+.share-steps { margin: 0 0 4px; padding-left: 24px; font-variant-numeric: tabular-nums; }
+.share-steps del { display: block; color: var(--md-sys-color-on-surface-variant); }
+.share-steps li { padding: 4px 0; overflow-wrap: anywhere; }
+@media (max-width: 1050px) {
+  .army-page .army-sharing { padding: 16px; }
+  .army-sharing .share-columns { gap: 18px; }
+}
+@media (max-width: 820px) {
+  .army-sharing .share-columns { grid-template-columns: minmax(0, 1fr); }
+}

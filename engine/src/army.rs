@@ -18,13 +18,13 @@ pub struct ArmyCard {
     pub preview: String,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArmyEntry {
     pub id: String,
     pub count: u32,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ArmyPlan {
     pub entries: Vec<ArmyEntry>,

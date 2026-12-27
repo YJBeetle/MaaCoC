@@ -7,6 +7,7 @@
 mod history;
 mod metrics;
 mod run_log;
+mod saved_plans;
 mod watchdog;
 mod worker;
 
@@ -41,6 +42,7 @@ pub struct Settings {
     pub stop_when_full: bool,
     pub loot_filter: maacoc_engine::loot::LootFilter,
     pub army: maacoc_engine::army::ArmyPlan,
+    pub saved_plans: Vec<saved_plans::SavedPlan>,
 }
 
 /// The device picker used to persist "model · address" as its value. Restore
@@ -74,6 +76,7 @@ impl Default for Settings {
             stop_when_full: true,
             loot_filter: Default::default(),
             army: Default::default(),
+            saved_plans: Vec::new(),
         }
     }
 }
@@ -435,8 +438,14 @@ async fn save_settings<R: Runtime>(
 fn persist_settings<R: Runtime>(inner: &mut Inner, app: &AppHandle<R>, next: Settings) -> Result<Settings, String> {
     next.loot_filter.validate().map_err(|e| e.to_string())?;
     next.tactics.validate().map_err(|e| e.to_string())?;
-    if !next.army.entries.is_empty() {
-        next.army.validate(&read_army_cards(app)?).map_err(|e| e.to_string())?;
+    if !next.army.entries.is_empty() || next.saved_plans != inner.settings.saved_plans {
+        let cards = read_army_cards(app)?;
+        if !next.army.entries.is_empty() {
+            next.army.validate(&cards).map_err(|e| e.to_string())?;
+        }
+        if next.saved_plans != inner.settings.saved_plans {
+            saved_plans::validate(&next.saved_plans, &cards)?;
+        }
     }
     let path = settings_file(app)?;
     let json = serde_json::to_vec_pretty(&next).map_err(|e| e.to_string())?;
@@ -1389,6 +1398,7 @@ mod tests {
         let back: Settings = serde_json::from_str(r#"{"entry":"Main"}"#).unwrap();
         assert_eq!(back.theme_mode, "system");
         assert!(!back.show_misses);
+        assert!(back.saved_plans.is_empty());
         assert_eq!(back.strategy, Strategy::SpellsFirst);
     }
 
@@ -1426,6 +1436,7 @@ mod tests {
                 "overlayHits",
                 "preferredDevice",
                 "recordFrames",
+                "savedPlans",
                 "showMisses",
                 "stopWhenFull",
                 "strategy",

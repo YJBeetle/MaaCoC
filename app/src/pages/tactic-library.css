@@ -1,0 +1,54 @@
+.tactic-library {
+  display: flex; flex-direction: column; flex: 1; min-height: 0;
+  max-width: 1100px; gap: 12px; overflow: auto; padding: 4px 8px 8px 4px;
+  font-size: 13px; line-height: 1.55;
+}
+.tactic-library > * { flex: none; }
+.tactic-library .plan-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 10px; }
+.tactic-library h2, .tactic-library h3 { margin: 0; }
+.tactic-library h3 { font-size: 17px; }
+.plan-heading strong { color: var(--md-sys-color-primary); font-weight: 500; }
+.tactic-library fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.tactic-library button {
+  cursor: pointer; font: inherit; color: var(--md-sys-color-on-surface);
+  padding: 8px 14px; border-radius: 20px; background: var(--md-sys-color-surface-container-high);
+  border: 1px solid transparent; overflow-wrap: anywhere;
+}
+.tactic-library button.primary { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); font-weight: 500; }
+.tactic-library button.remove { color: var(--md-sys-color-error); background: transparent; }
+.tactic-library button:enabled:hover { border-color: var(--md-sys-color-primary); }
+.tactic-library button:disabled { cursor: default; }
+.tactic-library button:disabled:not([aria-pressed=true]) { opacity: .5; }
+.tactic-library button[aria-pressed=true] {
+  color: var(--md-sys-color-primary); border-color: currentColor;
+  background: color-mix(in srgb, var(--md-sys-color-primary) 10%, var(--md-sys-color-surface-container));
+}
+.plan-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.plan-presets button, .plan-list button {
+  display: flex; flex-direction: column; text-align: start; padding: 12px;
+  border-radius: 12px; width: 100%; background: var(--md-sys-color-surface-container); font-size: 14px; font-weight: 500;
+}
+.tactic-library button small { margin-top: 4px; color: var(--md-sys-color-on-surface-variant); font-size: 12px; font-weight: 400; }
+.plan-save, .plan-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.plan-save > input, .plan-actions input { flex: 1 1 160px; min-width: 0; user-select: text; }
+.plan-save label { display: flex; align-items: center; gap: 6px; padding-inline: 6px; }
+.plan-save input[type=checkbox] { accent-color: var(--md-sys-color-primary); }
+.plan-save label:has(:disabled) { opacity: .55; }
+.tactic-library [role=status]:empty { display: none; }
+.tactic-library .plan-workspace {
+  display: flex; flex: 1 0 200px; border: 1px solid var(--md-sys-color-outline-variant);
+  overflow-wrap: anywhere; min-height: 0;
+}
+.plan-list, .plan-details { overflow-y: auto; min-width: 0; }
+.plan-list { flex: 0 0 32%; border-right: 1px solid var(--md-sys-color-outline-variant); padding: 8px; }
+.plan-list button + button { margin-top: 4px; }
+.plan-details { flex: 1; padding: 16px; }
+.tactic-library .plan-actions { margin-top: 12px; }
+.plan-details p, .plan-details ol { margin: 12px 0; }
+.plan-details ol { padding-inline-start: 24px; font-variant-numeric: tabular-nums; }
+.plan-details li { margin-bottom: 6px; }
+@media (max-height: 650px), (max-width: 1000px) {
+  .tactic-library { gap: 8px; }
+  .plan-presets { gap: 6px; }
+  .plan-details, .plan-presets button, .plan-list button { padding: 9px; }
+}

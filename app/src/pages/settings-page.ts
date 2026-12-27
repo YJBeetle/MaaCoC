@@ -185,16 +185,17 @@ export class SettingsPage {
     const buttons = el("div");
     buttons.append(cancel, confirm);
     dialog.append(el("h2", { text: "恢复默认设置？", id: "reset-title" }),
-      el("p", { text: "将清除本地卡组、战术和设备选择。手机上的军队不会改变。" }), buttons);
+      el("p", { text: "将重置卡组草稿、当前战术和设备选择。保留已保存的方案，手机上的军队不会改变。" }), buttons);
     this.reset.addEventListener("click", () => dialog.showModal());
     cancel.addEventListener("click", () => dialog.close());
     confirm.addEventListener("click", () => {
       dialog.close();
       if (!this.reset.hasAttribute("disabled")) {
-        void this.persist({ ...DEFAULT_SETTINGS });
+        const { savedPlans: _saved, ...defaults } = DEFAULT_SETTINGS;
+        void this.persist(defaults);
       }
     });
-    this.fieldOf("f-reset", "恢复默认设置", "断开连接后可重置。将清除本地卡组、战术与设备选择。")!
+    this.fieldOf("f-reset", "恢复默认设置", "断开连接后可重置。保留已保存的方案。")!
       .append(this.reset, dialog);
   }
 

@@ -1,9 +1,12 @@
 import type { ArmyCard, ArmyPlan, Frame, Settings, Status } from "../api";
-import { encodeArmy, decodeArmy } from "../army-share";
+import { ArmySharing } from "./army-sharing";
+import { TacticLibrary } from "./tactic-library";
 import { el } from "../dom";
 import { TacticsEditor } from "./tactics-editor";
 import { cardName, changedCards, matchesCard } from "./army-tools";
 import "./army-page.css";
+import "./army-sharing.css";
+import "./tactic-library.css";
 
 const GROUPS = [["Unit", "兵种", 6], ["Spell", "法术", 6], ["Siege", "战车", 3]] as const;
 type QuantityControl = { input: HTMLInputElement; minus: HTMLButtonElement; plus: HTMLButtonElement; host: HTMLElement };
@@ -23,7 +26,8 @@ export class ArmyPage {
   private stop = el("md-outlined-button", { text: "停止配卡" });
   private search = el("input", { type: "search", placeholder: "搜索中文 / 英文 / 编号", "aria-label": "搜索卡牌" });
   private clear = el("md-text-button", { text: "清空" });
-  private importButton = el("md-outlined-button", { text: "导入分享码" });
+  private readonly sharing: ArmySharing;
+  private readonly plans: TacticLibrary;
   private filters = new Map<string, HTMLButtonElement>();
   private controls = new Map<string, QuantityControl>();
   private selectedControls = new Map<string, QuantityControl>();
@@ -78,14 +82,19 @@ export class ArmyPage {
     deck.append(heading, this.totals, this.comparison, this.selected, actions);
     const workspace = el("div", { class: "army-workspace" });
     workspace.append(library, deck);
-    const sharing = this.buildSharing();
-    const panels = [workspace, this.tactics.element, sharing];
-    const buttons = ["选卡", "战术", "分享"].map((label, index) => {
+    const savePlan = async (patch: Partial<Settings>) => {
+      if (this.busy || this.saving || this.pending) throw new Error("请等待当前操作结束");
+      if (!await this.save(patch)) throw new Error(this.error.textContent || "保存方案失败");
+    };
+    this.plans = new TacticLibrary(savePlan);
+    this.sharing = new ArmySharing(savePlan);
+    const panels = [workspace, this.tactics.element, this.plans.element, this.sharing.element];
+    const buttons = ["选卡", "战术", "方案", "分享"].map((label, index) => {
       const button = el("button", { type: "button", role: "tab", id: `army-tab-${index}`, "aria-controls": `army-panel-${index}`, text: label });
       button.addEventListener("click", () => select(index));
       button.addEventListener("keydown", event => {
         const offset = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
-        const next = event.key === "Home" ? 0 : event.key === "End" ? 2 : (index + offset + 3) % 3;
+        const next = event.key === "Home" ? 0 : event.key === "End" ? panels.length - 1 : (index + offset + panels.length) % panels.length;
         if (!offset && event.key !== "Home" && event.key !== "End") return;
         event.preventDefault(); select(next); buttons[next].focus();
       });
@@ -100,28 +109,6 @@ export class ArmyPage {
     }
     select(0);
     this.element.append(tabs, ...panels);
-  }
-
-  private buildSharing() {
-    const sharing = el("section", { class: "army-sharing card" });
-    const share = el("textarea", { rows: "5", placeholder: "粘贴 MC2: 分享码", "aria-label": "卡组分享码", spellcheck: "false" });
-    const message = el("p", { class: "army-hint", role: "status" });
-    const exportButton = el("md-filled-button", { text: "生成分享码" });
-    exportButton.addEventListener("click", () => {
-      try { share.value = encodeArmy(this.settings); share.focus(); share.select(); message.textContent = "分享码已选中，可复制给其他玩家。"; }
-      catch (err) { message.textContent = String(err); }
-    });
-    this.importButton.addEventListener("click", async () => {
-      if (this.busy || this.saving || this.pending) return;
-      try {
-        const next = decodeArmy(share.value, this.cards);
-        message.textContent = await this.save(next) ? "已载入卡组和战术。到“选卡”检查后，再应用到手机。" : this.error.textContent;
-      } catch (err) { message.textContent = String(err); }
-    });
-    const actions = el("div", { class: "army-toolbar" });
-    actions.append(exportButton, this.importButton);
-    sharing.append(el("h2", { text: "分享卡组与战术" }), el("p", { class: "muted", text: "分享码包含卡组、投放策略和自定义战术。导入后先在本地查看，再应用到手机。" }), share, actions, message);
-    return sharing;
   }
 
   recordPhoneArmy(army: ArmyPlan, device: string | null) {
@@ -276,7 +263,8 @@ export class ArmyPage {
     this.apply.toggleAttribute("disabled", locked || this.status?.phase !== "ready" || !this.settings.army.entries.length || overLimit);
     this.read.toggleAttribute("disabled", locked || this.status?.phase !== "ready");
     this.clear.toggleAttribute("disabled", locked || !this.settings.army.entries.length);
-    this.importButton.toggleAttribute("disabled", locked);
+    this.plans.render(this.settings, this.cards, locked);
+    this.sharing.render(this.settings, this.cards, locked);
     this.read.textContent = reading ? "正在读取…" : "读取手机卡组";
     this.apply.textContent = applying ? "正在应用…" : "应用到手机";
     this.stop.hidden = !editingPhone;

@@ -99,7 +99,10 @@ export type Strategy = "spells-first" | "units-first" | "left-spread" | "air-pro
 export interface TacticStep { card: string; count: number; x: number; y: number; delayMs: number; intervalMs: number; }
 export interface Tactics { enabled: boolean; prepareCamera: boolean; steps: TacticStep[]; }
 
+export interface SavedPlan { name: string; strategy: Strategy; tactics: Tactics; army?: ArmyPlan; }
+
 export interface Settings {
+  savedPlans: SavedPlan[];
   army: ArmyPlan;
   strategy: Strategy;
   tactics: Tactics;
@@ -163,6 +166,7 @@ export interface EngineApi extends EvidenceApi {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  savedPlans: [],
   army: { entries: [] },
   strategy: "spells-first",
   tactics: { enabled: false, prepareCamera: false, steps: [] },
