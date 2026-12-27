@@ -10,10 +10,11 @@ import zipfile
 from pathlib import Path
 
 
-UI_PATH = re.compile(rb"source_assets:/sc/(ui\.sc|ui_[0-9]+\.sctx)")
-
-
-def extract(apk: Path, out: Path):
+def extract(apk: Path, out: Path, *, stem="ui", verbose=True):
+    """提取家乡 SC 文件与同名数字页，排除其他村庄和变体。"""
+    if stem not in ("ui", "buildings"):
+        raise ValueError(f"不支持的素材组 {stem}")
+    pattern = re.compile(rf"source_assets:/sc/({stem}\.sc|{stem}_[0-9]+\.sctx)".encode("ascii"))
     out.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(apk) as archive, tempfile.TemporaryDirectory(dir=out.parent) as temp:
         stage = Path(temp)
@@ -27,19 +28,20 @@ def extract(apk: Path, out: Path):
                 version, offset, length = struct.unpack("<III", header)
                 if version != 1 or not 12 + length <= offset < entry.file_size or length > 256:
                     continue
-                name = UI_PATH.fullmatch(source.read(length).rstrip(b"\0"))
+                name = pattern.fullmatch(source.read(length).rstrip(b"\0"))
                 if not name:
                     continue
                 path = stage / name[1].decode("ascii")
                 source.read(offset - 12 - length)
                 with path.open("xb") as target:
                     shutil.copyfileobj(source, target)
-        if not (stage / "ui.sc").is_file():
-            raise ValueError("APK 中没有找到家乡的 ui.sc")
+        if not (stage / f"{stem}.sc").is_file():
+            raise ValueError(f"APK 中没有找到家乡的 {stem}.sc")
         out.mkdir(parents=True, exist_ok=True)
         for path in sorted(stage.iterdir()):
             path.replace(out / path.name)
-            print(out / path.name)
+            if verbose:
+                print(out / path.name)
 
 
 def main():

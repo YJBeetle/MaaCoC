@@ -146,3 +146,20 @@ scripts/refresh-cards/scframes.py var/coc-unpack/sc/ui.sc --textures-out var/coc
 每张卡输出彩色识别图、不可用态提亮灰图、界面预览和总览缩略图；纯绿色区域略过动态信息。
 三辆战车总览会重叠，识别图只保留左侧 64 像素。
 配兵尺寸和位置依据 POCO F3 的 1280×720 实测画面，游戏更新后需要重新校准。
+
+## 按等级导出家乡资源建筑
+
+沿用卡牌脚本的 Pillow、zstandard、texture2ddecoder 依赖。在仓库根目录执行，输入已拉取的资源 APK，输出目录须尚不存在。
+
+```sh
+base=var/coc-unpack/19.32.21-190032022
+apk="$base/apk/split_install_time_asset_pack.apk"
+python3 scripts/refresh-cards/export_buildings.py "$apk" "$base/resource-buildings"
+MAACOC_ASSET_APK="$apk" python3 scripts/refresh-cards/test_export_buildings.py -v
+```
+
+也可直接传入与外置纹理同目录的 `buildings.sc`。省略测试环境变量时只跑合成样本。实际 APK 测试在临时目录检查 PNG 模式、尺寸、非空像素和哈希。另请目视检查 `preview.png`。
+
+输出为 `<类别>/<两位等级>.png`。在 19.32.21 中，金矿、圣水收集器各 18 级，暗黑重油钻井 12 级，金库、圣水瓶各 20 级，暗黑重油罐 14 级，共 102 张。`index.json` 记录源文件摘要、原始符号、对象编号、纹理页号、图片尺寸和 SHA-256。升级时对比两版索引可查出改动。缺失整类、等级断档或重复时导出失败，末尾等级的变化需通过对比索引确认。
+
+仅导出常规建筑首帧，排除活动、加速、战争等变体。仓库呈空仓外观，游戏画面还会叠加库存、动画与遮挡。战场定位仍需用真实截图验证缩放和误检。输出留在 `var/`，不随应用分发。
