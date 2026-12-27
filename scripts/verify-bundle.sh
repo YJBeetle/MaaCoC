@@ -25,7 +25,7 @@ one_installer() {
 
 check_resources() {
     local dir="$1" item
-    for item in assets/pipeline/main.json MaaAgentBinary/maatouch/universal/maatouch \
+    for item in assets/pipeline/main.json MaaAgentBinary/{maatouch/universal/maatouch,LICENSE} \
                 assets/model/ocr/{det.onnx,rec.onnx,keys.txt}; do
         [ -s "$dir/$item" ] || fail "安装包里缺 $item"
     done
@@ -71,6 +71,7 @@ with tempfile.TemporaryDirectory() as work:
         subprocess.run(installer, cwd=work, timeout=180, check=True)
         exe, = [directory / name for name in ("maacoc-app.exe", "MaaCoC.exe") if (directory / name).is_file()]
         for item in [exe, directory / "MaaFramework.dll", directory / "MaaAgentBinary/maatouch/universal/maatouch",
+                     directory / "MaaAgentBinary/LICENSE",
                      *(directory / p.name for p in Path("app/src-tauri/native").glob("*.dll"))]:
             if not item.is_file() or not item.stat().st_size:
                 raise RuntimeError(f"NSIS 安装后缺少文件 {item}")
@@ -81,7 +82,9 @@ with tempfile.TemporaryDirectory() as work:
             # Use the image's own runtime to unpack and execute its AppRun without FUSE.
             command.append("--appimage-extract-and-run")
     else:
-        command = [payload]
+        # mktemp on macOS may return /var/folders, where /var points at
+        # /private/var. Tauri requires a symlink-free executable path.
+        command = [str(Path(payload).resolve(strict=True))]
     subprocess.run([*command, "--verify-installation"], cwd=work, timeout=90, check=True,
                    env=dict(os.environ, MAACOC_VERIFY_MARKER=str(marker)))
     report = json.loads(marker.read_text(encoding="utf-8"))

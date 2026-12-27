@@ -32,7 +32,9 @@
     ],
     "resources": {
       "../../assets": "assets",
-      "../../vendor/share/MaaAgentBinary": "MaaAgentBinary",
+      "../../vendor/share/MaaAgentBinary/maatouch/universal/maatouch": "MaaAgentBinary/maatouch/universal/maatouch",
+      "../../vendor/share/MaaAgentBinary/LICENSE": "MaaAgentBinary/LICENSE",
+      "../../vendor/share/MaaAgentBinary/README.md": "MaaAgentBinary/README.md",
       "./native/*": "."
     }
   }
