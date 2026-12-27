@@ -35,6 +35,7 @@ pub struct Runner {
     army_read: crate::army::ReadResult,
     storage_capacity: crate::storage::CapacityCache,
     loot_reading: crate::loot::LootReading,
+    placement: crate::adaptive::Latest,
     adb: Option<AdbConnection>,
     farming_screen: bool,
     screen_geometry_stale: bool,
@@ -331,6 +332,7 @@ impl Runner {
         let resource = Resource::new()?;
         let storage_capacity = crate::storage::register(&resource)?;
         let loot_reading = crate::loot::register(&resource, storage_capacity.clone())?;
+        let placement = crate::adaptive::register(&resource)?;
         crate::army::register(&resource)?;
         check(
             resource.post_bundle(assets.to_str().ok_or("资源路径无效")?)?.wait(),
@@ -339,7 +341,7 @@ impl Runner {
         if !resource.loaded() {
             return Err("资源未就绪".into());
         }
-        let mut runner = Self::assemble(controller, resource, label, storage_capacity, loot_reading);
+        let mut runner = Self::assemble(controller, resource, label, storage_capacity, loot_reading, placement);
         runner.adb = adb;
         Ok(runner)
     }
@@ -350,6 +352,7 @@ impl Runner {
         label: String,
         storage_capacity: crate::storage::CapacityCache,
         loot_reading: crate::loot::LootReading,
+        placement: crate::adaptive::Latest,
     ) -> Self {
         let army_read = crate::army::register_reader(&resource).expect("注册军队读取识别");
         let tasker = Tasker::new().expect("创建 Tasker 失败");
@@ -370,6 +373,7 @@ impl Runner {
             label,
             army_read,
             loot_reading,
+            placement,
             storage_capacity,
             adb: None,
             farming_screen: false,
@@ -383,6 +387,10 @@ impl Runner {
 
     pub fn latest_loot(&self) -> Option<crate::loot::OpponentLoot> {
         self.loot_reading.lock().unwrap().clone()
+    }
+
+    pub fn latest_placement(&self) -> Option<crate::adaptive::Placement> {
+        self.placement.lock().ok()?.clone()
     }
 
     pub fn storage_readings(&self) -> [Option<crate::storage::ResourceReading>; 3] {
@@ -521,19 +529,11 @@ impl Runner {
             return Err("请先停止正在运行的流程".into());
         }
         loot.validate()?;
-        tactics.validate()?;
+        let mut pipeline = strategy.farming_pipeline(stop_when_full, loot, tactics)?;
         self.storage_capacity.reset();
         *self.loot_reading.lock().unwrap() = None;
+        *self.placement.lock().unwrap() = None;
         self.bus.restart();
-        let mut pipeline = strategy.pipeline_override();
-        pipeline.as_object_mut().unwrap().extend(
-            crate::storage::pipeline_override(stop_when_full)
-                .as_object()
-                .unwrap()
-                .clone(),
-        );
-        tactics.apply_override(&mut pipeline)?;
-        crate::loot::apply_override(&mut pipeline, loot);
         // The legacy C++ host still uses SetScreen; Rust prepares the controller
         // before posting any task, including runs that start at a custom node.
         pipeline["SetScreen"] = serde_json::json!({ "action": "DoNothing" });
@@ -741,7 +741,21 @@ impl Runner {
     }
 
     pub fn poll(&self) -> Vec<NodeEvent> {
-        self.bus.drain()
+        let events = self.bus.drain();
+        if let Some(event) = events.iter().rev().find(|e| {
+            e.hit
+                && !e.error
+                && e.kind == "action"
+                && matches!(
+                    e.node.as_str(),
+                    "ReturnHome" | "AttackStart" | "ConnectionLostRetry" | "SmartConfirm" | "SmartFallback"
+                )
+        }) {
+            if !matches!(event.node.as_str(), "SmartConfirm" | "SmartFallback") {
+                *self.placement.lock().unwrap() = None;
+            }
+        }
+        events
     }
 
     /// Events lost because nobody polled fast enough.

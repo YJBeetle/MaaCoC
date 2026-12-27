@@ -4,6 +4,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
+pub(crate) fn preparation(
+    context: &maa_framework::context::Context,
+    image: &maa_framework::buffer::MaaImageBuffer,
+) -> bool {
+    context
+        .run_recognition_direct(
+            "TemplateMatch",
+            r#"{"template":"Next","green_mask":true,"roi":[1005,440,253,146],"threshold":0.9}"#,
+            image,
+        )
+        .ok()
+        .flatten()
+        .is_some_and(|result| result.hit)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LootFilter {
@@ -223,16 +238,7 @@ pub(crate) fn register(resource: &Resource, storage: crate::storage::CapacityCac
                 return None;
             }
             // 换人过渡、断线弹窗和已开战都可能没有“下一个”，交给主循环重新判定。
-            let prep = context
-                .run_recognition_direct(
-                    "TemplateMatch",
-                    &json!({"template":"Next","green_mask":true,"roi":[1005,440,253,146],"threshold":0.9}).to_string(),
-                    args.image,
-                )
-                .ok()
-                .flatten()
-                .is_some();
-            if !prep {
+            if !preparation(context, args.image) {
                 if !context.override_next(args.node_name, &["AttackLoop"]).ok()? {
                     return None;
                 }
@@ -268,7 +274,7 @@ pub(crate) fn register(resource: &Resource, storage: crate::storage::CapacityCac
             *latest.lock().ok()? = Some(OpponentLoot {
                 amounts: loot,
                 room,
-                advice: if matches!(decision, LootDecision::Attack) {
+                advice: if matches!(decision, LootDecision::Attack) && accept != "SmartReset" {
                     crate::scouting::analyze_preparation(args.image)
                 } else {
                     None
@@ -428,6 +434,25 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("BattleReady")));
+        Ok(())
+    }
+
+    #[test]
+    fn village_is_not_recorded_as_an_opponent() -> crate::Result<()> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let runner = crate::Runner::connect(&root.join("assets"), crate::DeviceTarget::Headless, None)?;
+        let trial = crate::trial::trial_node(
+            runner.resource(),
+            runner.tasker(),
+            runner.bus(),
+            "LootCheck",
+            include_bytes!("../../tests/fixtures/frames/0040-VillageAttackStart.png"),
+            None,
+            None,
+        )?;
+        // LootCheck redirects to AttackLoop even if the SDK returns Some(hit=false).
+        assert!(trial.hit, "{}", trial.summary());
+        assert!(runner.latest_loot().is_none());
         Ok(())
     }
 

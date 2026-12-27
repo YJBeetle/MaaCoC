@@ -10,6 +10,7 @@ pub enum Strategy {
     UnitsFirst,
     LeftSpread,
     AirProbe,
+    SmartSpread,
 }
 
 /// A preview for the observed bar. Never replaces the user's live preset.
@@ -66,14 +67,18 @@ impl Strategy {
             "units-first" => Ok(Self::UnitsFirst),
             "left-spread" => Ok(Self::LeftSpread),
             "air-probe" => Ok(Self::AirProbe),
-            _ => Err(format!("未知策略 {name}，可选 spells-first、units-first 、left-spread 或 air-probe").into()),
+            "smart-spread" => Ok(Self::SmartSpread),
+            _ => Err(format!(
+                "未知策略 {name}，可选 spells-first、units-first、left-spread、air-probe 或 smart-spread"
+            )
+            .into()),
         }
     }
 
     pub fn pipeline_override(self) -> Value {
         let next = match self {
             Self::SpellsFirst => ["ReturnHome", "FindSpell", "FindUnit", "FindSiege", "FindHero"],
-            Self::UnitsFirst | Self::LeftSpread | Self::AirProbe => {
+            Self::UnitsFirst | Self::LeftSpread | Self::AirProbe | Self::SmartSpread => {
                 ["ReturnHome", "FindUnit", "FindSiege", "FindHero", "FindSpell"]
             }
         };
@@ -82,7 +87,7 @@ impl Strategy {
             "FindNext": {"next": "SpreadZoom"},
             "BattleReady": {"next": "SpreadZoom"}
         });
-        if matches!(self, Self::LeftSpread | Self::AirProbe) {
+        if matches!(self, Self::LeftSpread | Self::AirProbe | Self::SmartSpread) {
             pipeline["FindUnit"] = json!({"next": "SpreadUnit1"});
             pipeline["FindSiege"] = json!({"next": "SpreadSiege"});
             pipeline["FindHero"] = json!({"next": "SpreadHero"});
@@ -91,7 +96,34 @@ impl Strategy {
         if self == Self::AirProbe {
             pipeline["SpreadPan"] = json!({"next": "AirOpening"});
         }
+        if self == Self::SmartSpread {
+            crate::adaptive::apply_override(&mut pipeline);
+        }
         pipeline
+    }
+
+    pub(crate) fn farming_pipeline(
+        self,
+        stop_when_full: bool,
+        loot: &crate::loot::LootFilter,
+        tactics: &crate::tactics::Tactics,
+    ) -> crate::Result<Value> {
+        // Fixed steps describe their own coordinate space, including camera motion.
+        let preset = if self == Self::SmartSpread && tactics.enabled {
+            Self::LeftSpread
+        } else {
+            self
+        };
+        let mut pipeline = preset.pipeline_override();
+        pipeline.as_object_mut().unwrap().extend(
+            crate::storage::pipeline_override(stop_when_full)
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        tactics.apply_override(&mut pipeline)?;
+        crate::loot::apply_override(&mut pipeline, loot);
+        Ok(pipeline)
     }
 }
 
@@ -178,6 +210,7 @@ mod tests {
             Strategy::UnitsFirst,
             Strategy::LeftSpread,
             Strategy::AirProbe,
+            Strategy::SmartSpread,
         ] {
             let data = strategy.pipeline_override();
             let next = data["Deploy"]["next"].as_array().unwrap();
@@ -210,6 +243,48 @@ mod tests {
         );
         assert_eq!(nodes["AirProbe3"]["next"], "Deploy");
         assert_eq!(Strategy::parse("air-probe").unwrap(), Strategy::AirProbe);
+    }
+
+    #[test]
+    fn smart_opening_preserves_custom_coordinates_and_loot_gate() -> crate::Result<()> {
+        let filter = crate::loot::LootFilter {
+            enabled: true,
+            ..Default::default()
+        };
+        let smart = Strategy::SmartSpread.farming_pipeline(true, &filter, &Default::default())?;
+        assert_eq!(
+            smart["LootCheck"]["custom_recognition_param"]["accept_next"],
+            "SmartReset"
+        );
+        assert_eq!(smart["SmartReset"]["next"], "SpreadZoom");
+        assert_eq!(
+            smart["SpreadZoomAgain"]["next"].as_array().unwrap().last().unwrap(),
+            "SmartInspect"
+        );
+        for prepare_camera in [true, false] {
+            let custom = crate::tactics::Tactics {
+                enabled: true,
+                prepare_camera,
+                steps: vec![crate::tactics::Step {
+                    card: "Unit/0_Barbarian".into(),
+                    count: 2,
+                    x: 150,
+                    y: 310,
+                    delay_ms: 100,
+                    interval_ms: 100,
+                }],
+            };
+            let data = Strategy::SmartSpread.farming_pipeline(true, &filter, &custom)?;
+            assert!(data.get("SmartReset").is_none());
+            let entry = if prepare_camera { "SpreadZoom" } else { "Tactic0Gate" };
+            assert_eq!(data["LootCheck"]["custom_recognition_param"]["accept_next"], entry);
+            assert_eq!(data["BattleReady"]["next"], entry);
+            if prepare_camera {
+                assert_eq!(data["SpreadPan"]["next"], "Tactic0Gate");
+            }
+            assert_eq!(data["Tactic0Tap0"]["target"], serde_json::json!([150, 310, 1, 1]));
+        }
+        Ok(())
     }
 
     #[test]

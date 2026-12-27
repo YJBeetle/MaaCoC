@@ -1,5 +1,6 @@
 //! MaaCoC engine: device access, task lifecycle and recognition tooling.
 
+pub mod adaptive;
 pub mod army;
 pub mod battle_cards;
 pub mod battlefield;
@@ -13,12 +14,14 @@ mod clan_icons;
 mod clan_text;
 pub mod direction;
 pub mod events;
+mod formation;
 pub mod frames;
 pub mod loot;
 pub mod pipeline;
 pub mod runner;
 pub mod scouting;
 pub mod storage;
+mod storage_vision;
 pub mod strategy;
 pub mod tactics;
 pub mod trial;

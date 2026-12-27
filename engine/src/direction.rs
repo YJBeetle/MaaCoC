@@ -1,4 +1,4 @@
-//! Read-only advice on the unzoomed 1280×720 preparation frame.
+//! Direction for a single 1280×720 frame. Recompute after any camera movement.
 //! Count visible storage buildings, never infer the amount inside them.
 use crate::{
     boundary::{self, Boundary},

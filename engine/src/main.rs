@@ -35,7 +35,7 @@ fn usage() {
   snap [输出.png]                 截一帧，报告设备与匹配空间尺寸
   shell <命令...>                 通过 MaaFramework 在设备上执行 adb shell 命令
   load [assets]                  加载资源并列出节点
-  run [--minutes N] [--entry E] [--strategy spells-first|units-first|left-spread|air-probe] [--keep-farming] [--tactics 配置.json] [--loot 配置.json]
+  run [--minutes N] [--entry E] [--strategy spells-first|units-first|left-spread|air-probe|smart-spread] [--keep-farming] [--tactics 配置.json] [--loot 配置.json]
                                  跑自动战斗循环并打印节点时间轴
   reco <节点> <帧.png> [阈值]     在一张静态帧上试跑该节点的识别
   replay <帧.png或录制目录>      离线逐帧输出战斗识别与策略建议（JSONL）
@@ -285,6 +285,18 @@ fn battle(assets: &Path, args: &[String], preferred: Option<&str>) -> Result<(),
             last = Some(key);
             repeat = 0;
             print_event(&event);
+            if event.kind == "action"
+                && event.hit
+                && !event.error
+                && matches!(event.node.as_str(), "SmartConfirm" | "SmartFallback")
+            {
+                if let Some(placement) = runner
+                    .latest_placement()
+                    .filter(|p| (event.node == "SmartConfirm") == p.side.is_some())
+                {
+                    println!("    本场投放 {}", serde_json::to_string(&placement)?);
+                }
+            }
             if let (Some(store), true) = (recorder.as_ref(), event.hit && event.kind == "recognition") {
                 if let Some(png) = runner.recognition_png(event.reco_id) {
                     match store.save(&png, &event.node, &event.focus) {
@@ -451,6 +463,7 @@ fn replay(assets: &Path, path: &Path) -> Result<(), Error> {
             let analysis = maacoc_engine::battlefield::analyze(&image, &cards, trial.hit);
             row["cards"] = serde_json::to_value(&cards)?;
             if trial.hit {
+                row["placementPreview"] = serde_json::to_value(maacoc_engine::adaptive::preview(&image))?;
                 if let Some(plan) = maacoc_engine::strategy::recommend(&cards) {
                     row["recommendation"] = serde_json::to_value(plan)?;
                     let pipeline = plan.strategy.pipeline_override();
