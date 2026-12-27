@@ -1388,18 +1388,18 @@ mod tests {
     #[test]
     fn saved_device_label_loads_as_the_adb_address() {
         let settings: Settings = serde_json::from_str(
-            r#"{"preferredDevice":"Xiaomi 13 Ultra · 10.24.24.6:5555","entry":"Main","autoStart":false}"#,
+            r#"{"preferredDevice":"Xiaomi 13 Ultra · 192.0.2.6:5555","entry":"Main","autoStart":false}"#,
         )
         .unwrap();
-        assert_eq!(settings.preferred_device.as_deref(), Some("10.24.24.6:5555"));
+        assert_eq!(settings.preferred_device.as_deref(), Some("192.0.2.6:5555"));
         let saved = serde_json::to_value(&settings).unwrap();
-        assert_eq!(saved["preferredDevice"], "10.24.24.6:5555");
+        assert_eq!(saved["preferredDevice"], "192.0.2.6:5555");
         assert!(!settings.auto_start);
     }
 
     #[test]
     fn device_addresses_and_no_preference_survive_settings_reload() {
-        for address in [None, Some("10.24.24.6:5555"), Some("test-usb-serial")] {
+        for address in [None, Some("192.0.2.6:5555"), Some("test-usb-serial")] {
             let settings = Settings {
                 preferred_device: address.map(str::to_owned),
                 ..Default::default()

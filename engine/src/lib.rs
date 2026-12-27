@@ -150,11 +150,12 @@ mod tests {
     fn device_info_serializes_for_the_frontend() {
         let json = serde_json::to_string(&DeviceInfo {
             label: "POCO F3".into(),
-            address: "f5d66ad2".into(),
+            address: "test-usb-serial".into(),
             adb_path: "/sdk/platform-tools/adb".into(),
         })
         .unwrap();
         assert!(json.contains("\"label\":\"POCO F3\""), "{json}");
+        assert!(json.contains("\"address\":\"test-usb-serial\""), "{json}");
         assert!(json.contains("\"adbPath\""), "{json}");
     }
 }
