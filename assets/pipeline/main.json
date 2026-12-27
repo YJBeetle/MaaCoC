@@ -477,11 +477,11 @@
         "on_error": "AttackLoop",
     },
 
-    // 系统的断线弹窗可以遮住结算页，弹窗后方的回营按钮仍可能被识别。
+    // 断线或闲置时，弹窗后方的回营和匹配按钮仍能命中。先核对弹窗，再点左下方的重试或重载。
     "ConnectionLostRetry": {
         "focus": "连接中断，正在重试",
         "recognition": "TemplateMatch",
-        "template": ["ConnectionLostRetryCn.png","IdleReloadCn.png"],
+        "template": ["ConnectionLostRetryCn.png","IdleReloadCn.png","IdleReloadEn.png"],
         "roi": [275,210,781,320],
         "threshold": 0.93,
         "action": "Click",

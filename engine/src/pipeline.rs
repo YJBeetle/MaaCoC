@@ -485,6 +485,24 @@ mod tests {
     }
 
     #[test]
+    fn idle_reload_precedes_controls_visible_behind_the_dialog() {
+        let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
+        for entry in [
+            "AttackLoop",
+            "ReturnHome",
+            "TryReturnHome",
+            "FindMatch",
+            "WaitingEndLoop",
+        ] {
+            let node = doc.node(entry).unwrap();
+            assert_eq!(node["next"][0], "ConnectionLostRetry", "{entry}");
+        }
+        let retry = doc.node("ConnectionLostRetry").unwrap();
+        assert_eq!(retry["action"], "Click");
+        assert_eq!(retry["next"], "AttackLoop");
+    }
+
+    #[test]
     fn welcome_requires_title_then_confirmation_before_attacking() {
         let doc = PipelineDoc::from_text(std::fs::read_to_string(repo_pipeline()).unwrap());
         let node = doc.node("AttackLoop").unwrap();

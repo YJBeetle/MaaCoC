@@ -118,3 +118,7 @@
 {"file":"0043-VictoryReturnHome.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"闲置断线优先于背景按钮，仅点击断线弹窗","expected_hit":false}
 {"file":"0069-VillageCheckedChest.png","node":"AttackStart","width":1280,"height":720,"label":"带绿色勾的宝箱开战按钮，仅保留左下角区域","expected_hit":true}
 {"file":"0069-VillageCheckedChest.png","node":"StorageQuickGate","width":1280,"height":720,"label":"带绿色勾的宝箱开战按钮，仅保留左下角区域","expected_hit":true}
+{"file":"0070-IdleReloadEn.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"英文闲置弹窗应重载游戏","expected_hit":true}
+{"file":"0070-IdleReloadEn.png","node":"FindMatch","width":1280,"height":720,"label":"弹窗后方仍能匹配的按钮，重载必须优先","expected_hit":true}
+{"file":"0071-MultiplayerEn.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"正常英文对战菜单不应触发重载","expected_hit":false}
+{"file":"0071-MultiplayerEn.png","node":"FindMatch","width":1280,"height":720,"label":"正常英文对战菜单可进入匹配","expected_hit":true}
