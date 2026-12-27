@@ -17,7 +17,7 @@ use maacoc_engine::{frames::FrameStore, NodeEvent, Runner, Strategy};
 use run_log::RunLog;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     path::PathBuf,
     thread,
     time::{Duration, Instant},
@@ -224,6 +224,11 @@ struct Inner {
     last_connection_check: Option<Instant>,
     probe: Option<thread::JoinHandle<bool>>,
     connection_failures: u8,
+    offline_since: Option<Instant>,
+    last_reconnect: Option<Instant>,
+    // In-memory only. Never apply an old recovery request to an arbitrary
+    // device discovered on a later app launch.
+    pending_resets: HashSet<String>,
 }
 
 impl Inner {
@@ -262,6 +267,9 @@ impl Inner {
             last_connection_check: None,
             probe: None,
             connection_failures: 0,
+            offline_since: None,
+            last_reconnect: None,
+            pending_resets: HashSet::new(),
             task: None,
             metrics: Default::default(),
             history: Default::default(),
@@ -589,17 +597,24 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
                 Ok(runner)
             });
             match outcome {
-                Ok(runner) => {
+                Ok(mut runner) => {
                     inner.log(|log| log.message("connected", &runner.label));
+                    let recovering = runner
+                        .device_address()
+                        .and_then(|address| inner.pending_resets.take(address))
+                        .is_some_and(|address| runner.resume_farming_screen_reset(&address));
                     inner.detail = runner.label.clone();
                     inner.phase = Phase::Ready;
                     inner.runner = Some(runner);
                     inner.last_connection_check = None;
-                    if let Some(runner) = inner.runner.as_ref() {
+                    if recovering {
+                        inner.detail = "已重连原设备，请手动开始".into();
+                        restore_after_farming(inner);
+                    } else if let Some(runner) = inner.runner.as_ref() {
                         inner.panel = panel_sizes(runner).unwrap_or_default();
                     }
                     apply_recording(inner, &app)?;
-                    if inner.settings.auto_start {
+                    if !recovering && inner.settings.auto_start {
                         // 连接成功就开跑；起不来仍然算连上了，把原因显示出来供手动重试。
                         if let Err(err) = begin(inner) {
                             let label = std::mem::take(&mut inner.detail);
@@ -718,9 +733,10 @@ fn panel_sizes(runner: &Runner) -> Result<String, String> {
 }
 
 const RESET_ERROR: &str = "恢复默认分辨率失败: ";
+const REBIND_ERROR: &str = "已核实分辨率，控制通道重连失败，请重新连接设备";
 
 fn clear_reset_error(error: &mut String) {
-    if let Some((before, _)) = error.split_once(RESET_ERROR) {
+    if let Some((before, _)) = error.split_once(RESET_ERROR).or_else(|| error.split_once(REBIND_ERROR)) {
         error.truncate(before.strip_suffix('。').unwrap_or(before).len());
     }
 }
@@ -753,14 +769,28 @@ fn restore_after_farming(inner: &mut Inner) {
     else {
         return;
     };
+    clear_reset_error(&mut inner.task_error);
     let result = runner.restore_farming_screen();
-    inner.panel = panel_sizes(runner).unwrap_or_default();
+    // A failed ADB reset often means the device is offline. Do not enqueue
+    // another 10s shell request on the stale controller in that case.
+    inner.panel = if result.is_ok() {
+        panel_sizes(runner).unwrap_or_default()
+    } else {
+        String::new()
+    };
     inner.last_reco = 0;
+    if matches!(result, Ok(false)) {
+        inner.detail.push_str("（已保留手机当前自定义分辨率）");
+    }
     if let Err(err) = result {
         if !inner.task_error.is_empty() {
             inner.task_error.push('。');
         }
-        inner.task_error.push_str(&format!("{RESET_ERROR}{err}"));
+        if runner.needs_farming_screen_reset() {
+            inner.task_error.push_str(&format!("{RESET_ERROR}{err}"));
+        } else {
+            inner.task_error.push_str(&format!("{REBIND_ERROR}（{err}）"));
+        }
     }
 }
 
@@ -808,28 +838,62 @@ fn close_device(inner: &mut Inner) {
         let _ = handle.join();
     }
     inner.connection_failures = 0;
+    inner.offline_since = None;
+    inner.last_reconnect = None;
     inner.last_connection_check = None;
     inner.cards = Default::default();
+    if let Some(address) = inner
+        .runner
+        .as_ref()
+        .filter(|r| r.needs_farming_screen_reset())
+        .and_then(Runner::device_address)
+    {
+        inner.pending_resets.insert(address.to_owned());
+    }
     drop(inner.runner.take());
 }
 
+// On Xiaomi, MaaFramework recovered a Wi-Fi capture after about 63 seconds.
+// Allow the same task to finish reconnecting without posting a second task.
+const NETWORK_GRACE: Duration = Duration::from_secs(75);
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(10);
+
+fn network_farming(inner: &Inner) -> bool {
+    inner.task == Some(TaskKind::Farming)
+        && inner.runner.as_ref().is_some_and(|runner| {
+            !runner.tasker().stopping() && runner.device_probe().is_some_and(|probe| probe.is_network())
+        })
+}
+
 fn connection_result(inner: &mut Inner, online: bool) {
+    connection_result_at(inner, online, network_farming(inner), Instant::now());
+}
+
+fn connection_result_at(inner: &mut Inner, online: bool, allow_grace: bool, now: Instant) {
     if online {
         if inner.connection_failures != 0 {
             inner.log(|log| log.message("device_recovered", "设备连接已恢复"));
+            if inner.task.is_none() {
+                restore_after_farming(inner);
+            }
         }
         inner.connection_failures = 0;
+        inner.offline_since = None;
+        inner.last_reconnect = None;
         return;
     }
-    inner.connection_failures += 1;
-    if inner.connection_failures < 3 {
-        inner.log(|log| log.message("device_retry", "设备探测失败，正在重试原设备"));
+    let since = *inner.offline_since.get_or_insert(now);
+    inner.connection_failures = inner.connection_failures.saturating_add(1);
+    if inner.connection_failures < 3 || (allow_grace && now.saturating_duration_since(since) < NETWORK_GRACE) {
+        if inner.connection_failures == 1 {
+            inner.log(|log| log.message("device_retry", "设备探测失败，正在重试原设备"));
+        }
         return;
     }
     let reset = inner.runner.as_ref().is_some_and(Runner::needs_farming_screen_reset);
     mark_device_disconnected(inner);
     if reset {
-        inner.detail.push_str("，未能确认恢复默认分辨率");
+        inner.detail.push_str("，未能确认恢复默认分辨率，重连原设备后将重试");
     }
     let detail = inner.detail.clone();
     inner.log(|log| log.message("device_lost", &detail));
@@ -853,7 +917,13 @@ fn check_connection(inner: &mut Inner) {
     let Some(probe) = inner.runner.as_ref().and_then(Runner::device_probe) else {
         return;
     };
-    let retry = inner.connection_failures == 1;
+    let retry = inner.connection_failures == 1
+        || (inner.connection_failures > 1
+            && network_farming(inner)
+            && inner.last_reconnect.is_none_or(|t| t.elapsed() >= RECONNECT_INTERVAL));
+    if retry {
+        inner.last_reconnect = Some(Instant::now());
+    }
     inner.last_connection_check = Some(Instant::now());
     inner.probe = Some(thread::spawn(move || {
         probe.online(Duration::from_secs(2)) || (retry && probe.reconnect(Duration::from_secs(3)))
@@ -1163,6 +1233,53 @@ mod tests {
     }
 
     #[test]
+    fn network_loss_preserves_the_same_farm_until_grace_expires() {
+        let mut inner = Inner::new(Settings::default(), String::new());
+        inner.started(TaskKind::Farming);
+        let start = inner.started.unwrap();
+        for seconds in [0, 2, 5, 24, 42, 62] {
+            connection_result_at(&mut inner, false, true, start + Duration::from_secs(seconds));
+        }
+        assert_eq!(inner.phase, Phase::Running);
+        assert_eq!(inner.started, Some(start));
+        connection_result_at(&mut inner, true, true, start + Duration::from_secs(63));
+        assert_eq!(inner.started, Some(start));
+        assert_eq!(inner.connection_failures, 0);
+        assert!(inner.offline_since.is_none());
+        assert!(inner.history.list().unwrap().is_empty());
+        for seconds in [90, 92, 94, 164] {
+            connection_result_at(&mut inner, false, true, start + Duration::from_secs(seconds));
+        }
+        assert_eq!(inner.phase, Phase::Running);
+        connection_result_at(&mut inner, false, true, start + Duration::from_secs(165));
+        assert_eq!(inner.phase, Phase::Idle);
+        assert!(inner.task.is_none());
+        assert_eq!(inner.history.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stopping_during_network_grace_never_restarts_or_rearchives_a_task() {
+        let mut inner = Inner::new(
+            Settings {
+                auto_start: true,
+                ..Default::default()
+            },
+            String::new(),
+        );
+        inner.started(TaskKind::Farming);
+        let start = inner.started.unwrap();
+        for seconds in [0, 2, 5] {
+            connection_result_at(&mut inner, false, true, start + Duration::from_secs(seconds));
+        }
+        stop_task(&mut inner).unwrap();
+        assert!(!network_farming(&inner));
+        connection_result(&mut inner, true);
+        assert!(inner.task.is_none());
+        assert!(inner.started.is_none());
+        assert_eq!(inner.history.list().unwrap().len(), 1);
+    }
+
+    #[test]
     fn unplugging_clears_device_state_and_stops_uptime() {
         let mut inner = Inner::new(Settings::default(), String::new());
         inner.phase = Phase::Running;
@@ -1324,6 +1441,10 @@ fn manual_reset_preserves_other_task_errors() {
     for (previous, expected) in [
         ("恢复默认分辨率失败: timeout", ""),
         ("超时。恢复默认分辨率失败: timeout", "超时"),
+        (
+            "超时。已核实分辨率，控制通道重连失败，请重新连接设备（timeout）",
+            "超时",
+        ),
         ("读取失败", "读取失败"),
     ] {
         let mut error = previous.to_owned();

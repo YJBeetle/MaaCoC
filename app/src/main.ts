@@ -366,7 +366,13 @@ function go(page: string) {
 function render() {
   const phase = state.status.phase;
   const { taskError, connectionFailures, watchdogWarning, detail } = state.status;
-  const warning = connectionFailures ? `设备连接不稳定，正在复查（${connectionFailures}/3）` : watchdogWarning;
+  let warning = watchdogWarning;
+  if (connectionFailures) {
+    if (state.runAction === "stopping") warning = "设备连接中断，正在停止任务";
+    else if (connectionFailures < 3) warning = `设备连接不稳定，正在复查（${connectionFailures}/3）`;
+    else if (phase === "running") warning = state.runError || "无线连接中断，正在重连原设备，可手动停止";
+    else warning = taskError || "设备连接中断，正在复查原设备";
+  }
   const problem = warning || state.runError || state.error || (state.runAction === "starting" ? "" : taskError)
     || state.pollError || state.frameError || (phase === "error" ? detail : "");
   ui.chip.textContent = problem || "";
@@ -424,6 +430,9 @@ async function tick() {
   try {
     const status = await api.status();
     if (current !== generation) return;
+    // A slow stop can finish after the command has timed out. Show the final
+    // outcome (including a failed screen reset) once the worker reports it.
+    if (state.status.phase === "running" && status.phase !== "running") state.runError = "";
     if (status.cardsReadAt && !status.recognizedCards) {
       if (state.status.cardsReadAt === status.cardsReadAt) status.recognizedCards = state.status.recognizedCards;
       if (!status.recognizedCards) {

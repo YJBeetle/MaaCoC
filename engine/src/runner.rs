@@ -56,7 +56,9 @@ pub struct DeviceProbe {
 impl DeviceProbe {
     // A stopped tasker may reject shell jobs. Only use the original ADB
     // transport, with a single deadline for the reset and its verification.
-    fn restore_size(&self) -> Result<()> {
+    // false means another owner chose a different override. Retire the reset
+    // request without touching that size, even if a later change returns to 1080.
+    fn restore_size(&self) -> Result<bool> {
         let deadline = Instant::now() + Duration::from_secs(5);
         let query = || -> Result<ScreenSize> {
             let out = adb_output(&self.adb_path, &["-s", &self.address, "shell", "wm", "size"], deadline)
@@ -66,10 +68,8 @@ impl DeviceProbe {
         let mut error = String::new();
         for _ in 0..2 {
             match query() {
-                Ok(size) if size.override_size.is_none() => return Ok(()),
-                Ok(size) if size.current() != crate::DEVICE_MATCH_SIZE => {
-                    return Err(format!("设备已切换为其他分辨率 {}，保留当前设置", size.current()).into());
-                }
+                Ok(size) if size.override_size.is_none() => return Ok(true),
+                Ok(size) if size.current() != crate::DEVICE_MATCH_SIZE => return Ok(false),
                 Ok(_) => {
                     let reset = adb_output(
                         &self.adb_path,
@@ -77,7 +77,8 @@ impl DeviceProbe {
                         deadline,
                     );
                     match query() {
-                        Ok(size) if size.override_size.is_none() => return Ok(()),
+                        Ok(size) if size.override_size.is_none() => return Ok(true),
+                        Ok(size) if size.current() != crate::DEVICE_MATCH_SIZE => return Ok(false),
                         Ok(size) => {
                             error = format!(
                                 "ADB 重置{}，读回仍为 {}",
@@ -102,13 +103,16 @@ impl DeviceProbe {
         adb_online(&self.adb_path, &self.address, timeout)
     }
 
+    pub fn is_network(&self) -> bool {
+        self.address
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|endpoint| endpoint.port() != 0)
+    }
+
     /// One bounded attempt, only for this connection's literal IP and port.
     /// Some adb versions exit successfully even if connect prints an error.
     pub fn reconnect(&self, timeout: Duration) -> bool {
-        let Ok(endpoint) = self.address.parse::<std::net::SocketAddr>() else {
-            return false;
-        };
-        if endpoint.port() == 0 {
+        if !self.is_network() {
             return false;
         }
         let deadline = Instant::now() + timeout;
@@ -272,6 +276,10 @@ impl Drop for Runner {
             if let Some(sink) = self.history_sink {
                 self.tasker.remove_context_sink(sink);
             }
+        } else {
+            // TaskerInner frees its callback boxes before destroying the native
+            // tasker. Detach the context dispatcher even on a timed-out stop.
+            self.tasker.clear_context_sinks();
         }
     }
 }
@@ -540,6 +548,9 @@ impl Runner {
     fn farming_start_error(&mut self, err: crate::Error) -> crate::Error {
         match self.restore_farming_screen() {
             Ok(_) => err,
+            Err(restore) if !self.farming_screen => {
+                format!("{err}。已核实分辨率，控制通道重连失败，请重新连接设备（{restore}）").into()
+            }
             Err(restore) => format!("{err}。恢复默认分辨率失败: {restore}").into(),
         }
     }
@@ -676,29 +687,41 @@ impl Runner {
         self.farming_screen
     }
 
-    fn reset_farming_screen(&mut self) -> Result<()> {
+    /// Hand a pending reset to a newly connected runner for exactly the same
+    /// device. The reset itself rechecks ownership of the 1080×1920 override.
+    pub fn resume_farming_screen_reset(&mut self, address: &str) -> bool {
+        if self.running() || self.device_address() != Some(address) {
+            return false;
+        }
+        self.farming_screen = true;
+        true
+    }
+
+    fn reset_farming_screen(&mut self) -> Result<bool> {
         if self.running() {
             return Err("任务仍在进行，暂不能恢复分辨率".into());
         }
-        if let Some(probe) = self.device_probe() {
+        let restored = if let Some(probe) = self.device_probe() {
             self.screen_geometry_stale = true;
-            probe.restore_size()?;
+            probe.restore_size()?
         } else {
             self.change_screen_size(true)?;
-        }
+            true
+        };
         self.farming_screen = false;
-        Ok(())
+        Ok(restored)
     }
 
     /// Restore stock geometry after a farming task has finished, and keep
-    /// the connection ready for preview and the next task.
+    /// the connection ready for preview and the next task. Returns false if no
+    /// reset was pending or a different override has superseded our own.
     pub fn restore_farming_screen(&mut self) -> Result<bool> {
         if !self.farming_screen {
             return Ok(false);
         }
-        self.reset_farming_screen()?;
+        let restored = self.reset_farming_screen()?;
         self.refresh_screen_geometry()?;
-        Ok(true)
+        Ok(restored)
     }
 
     pub fn poll(&self) -> Vec<NodeEvent> {
@@ -860,6 +883,44 @@ esac
             }
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pending_reset_is_address_bound_and_relinquishes_a_user_override() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("maacoc-override-{}", std::process::id()));
+        let trace = path.with_extension("trace");
+        std::fs::write(
+            &path,
+            r#"#!/bin/sh
+echo "$*" >> "$0.trace"
+echo 'Physical size: 1440x3200'
+echo 'Override size: 1080x2400'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
+        let mut runner = Runner::connect(&assets, DeviceTarget::Headless, None).unwrap();
+        let mut target = device("192.0.2.1:5555", "phone");
+        target.adb_path = path.clone();
+        runner.adb = Some(super::AdbConnection {
+            device: target,
+            agent: Default::default(),
+        });
+        assert!(!runner.resume_farming_screen_reset("192.0.2.2:5555"));
+        assert!(!runner.needs_farming_screen_reset());
+        assert!(runner.resume_farming_screen_reset("192.0.2.1:5555"));
+        assert!(runner.needs_farming_screen_reset());
+        assert!(!runner.reset_farming_screen().unwrap());
+        assert!(!runner.needs_farming_screen_reset());
+        assert_eq!(
+            std::fs::read_to_string(&trace).unwrap(),
+            "-s 192.0.2.1:5555 shell wm size\n"
+        );
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(trace).unwrap();
     }
 
     #[cfg(unix)]
