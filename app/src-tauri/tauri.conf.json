@@ -19,6 +19,7 @@
     "active": true,
     "targets": "all",
     "macOS": {
+      "files": { "Resources/plugins": "./native/.empty-plugins" },
       "signingIdentity": "-",
       "hardenedRuntime": false
     },

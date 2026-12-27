@@ -38,6 +38,9 @@ check_app() {
     local app="$1" bin="$1/Contents/MacOS/maacoc-app"
     [ -x "$bin" ] || fail "可执行文件缺失: $bin"
     check_resources "$app/Contents/Resources"
+    local plugins="$app/Contents/Resources/plugins"
+    [ -d "$plugins" ] && [ ! -L "$plugins" ] && [ -z "$(find "$plugins" -mindepth 1 -print -quit)" ] \
+        || fail "Resources/plugins 必须是空目录，MaaFramework 会尝试加载其中所有文件"
     [ -s "$app/Contents/Resources/libMaaFramework.dylib" ] || fail "包里缺 libMaaFramework.dylib"
     grep -q MaaFramework <<<"$(otool -L "$bin")" || fail "可执行文件没有链接 MaaFramework"
     grep -q 'path @executable_path/../Resources ' <<<"$(otool -l "$bin")" || fail "缺少指向 Resources 的 rpath"

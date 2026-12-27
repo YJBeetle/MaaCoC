@@ -24,6 +24,7 @@ if [ "$copied" = 0 ]; then
     exit 1
 fi
 echo "已同步 $copied 个动态库到 $DEST"
+mkdir -p "$DEST/plugins"  # Avoid loading the missing path as a library.
 
 # Controller helper programs are resources too; long presses need MaaTouch.
 [ -f vendor/share/MaaAgentBinary/maatouch/universal/maatouch ] || {

@@ -9,6 +9,13 @@ DEST=app/src-tauri/native
 mkdir -p "$DEST"
 find "$DEST" -type f ! -name .gitkeep -delete
 
+# MaaFramework treats both a missing plugins path and every entry in it as
+# loadable libraries. Tauri's resource glob drops empty directories, so use
+# macOS.files to carry a genuinely empty directory without a marker or demo.
+if [ "$(uname -s)" = Darwin ]; then
+    mkdir -p "$DEST/.empty-plugins"
+fi
+
 copied=0
 for file in vendor/bin/*; do
     case "$file" in
