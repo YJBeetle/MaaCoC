@@ -53,6 +53,7 @@ python3 scripts/battle-replay/replay.py --engine target/release/maacoc-engine
 sprites=var/coc-unpack/19.32.21-190032022/resource-buildings
 python3 -B scripts/battle-replay/calibrate_buildings.py "$sprites"
 python3 -B scripts/battle-replay/calibrate_buildings.py "$sprites" --kind all
+python3 -B scripts/battle-replay/calibrate_buildings.py "$sprites" --kind all --fast
 python3 -B scripts/battle-replay/calibrate_buildings.py "$sprites" --kind all --inspect /path/to/frame.png
 python3 -B scripts/battle-replay/calibrate_buildings.py "$sprites" --kind all --samples /path/to/labels.json --frames /path/to/frames
 MAACOC_BUILDING_SPRITES="$sprites" python3 -B -m unittest discover scripts/battle-replay
@@ -67,6 +68,20 @@ MAACOC_BUILDING_SPRITES="$sprites" python3 -B -m unittest discover scripts/battl
 - 自定义标注沿用 `samples.json`。圣水库用 `targets`，金币和黑油仓库分别用 `gold_storage` 和 `darkelixir_storage`。为所选类别逐一提供坐标数组，空数组表示确认无该类目标。脚本校验素材和已标注帧的 SHA-256。
 - 每张图每类一行 JSON。`matched` 记录目标坐标、识别中心及误差，`boxCenter`、`boxErrorPx` 和 `boxMatched` 用于对照同组候选的外框中心。`missed` 和 `extra` 分别列出未命中的标注和未对应到标注的候选。`scaleRejected` 记录被联合比例筛掉的峰值。`--inspect` 只输出盲扫候选和诊断信息，无需标注。
 
+### 可选加速与回退
+
+默认联合扫描遍历所有等级和比例。在 19.32.21 素材上共 460 个组合。显式传入 `--kind all --fast` 时，先用各类最高三级和等级为 5 的倍数的素材，在半分辨率上筛选 151 个组合。去重后取最高分的至多 16 个位置，在原图局部复核同一素材及其相邻比例。获得共同支持的比例后，在原图用该比例重新扫描所有等级。每张图都独立估计，避免镜头变化后沿用上一帧的比例。
+
+加速模式每行额外输出 `fast.estimatedScale` 和 `fast.fallback`。无法估计共同尺度时，`fast.reason` 为 `noConsensus`。原图复扫无法确认估计时，该字段为 `unconfirmedScale`。这两种情况都会重新执行全量扫描。未回退时，`bestRejected` 和 `scaleRejected` 仅涉及原图复扫过的比例。排查其他比例的候选时请去掉 `--fast`。
+
+### 离线复核结果
+
 以 19.32.21 素材复核 0002、0020、0046，圣水库在原有 8 像素容差内从外框中心的 5/12 提升到玻璃球中心的 12/12。同组 12 个候选的平均位置误差从 7.41 降至 3.16 像素。单类扫描仍在结算页 0043 和选模式页 0044 各误报一次。联合扫描在三张备战帧命中圣水库 12/12、金库 12/12、黑油库 3/3，两个反例均未通过比例检查。
 
-另一次本地录制的备战帧在 0.38 倍下命中 9/9，盲扫与带标注复核的输出位置相同。用于扩展缩放范围的另三帧命中 23/25，漏掉两个靠近画面底部的标注，另有一个未标注的金库候选。样本有限，实际使用前仍需核对备战画面。`level` 只代表最接近的素材等级，无法据此确定真实等级、库存或实战收益。此脚本只用于离线复核。
+早期全量扫描曾在一张单独录制的备战帧上以 0.38 倍命中 9/9，盲扫与带标注复核的输出位置相同。该帧未纳入以下加速测试。
+
+将搜索区下沿从 585 扩到卡牌图标上方的 592 后，用于扩展缩放范围的另三帧从 23/25 提升到 24/25。仍漏掉一座被英雄强化提示遮挡的圣水库，另有一个未标注的金库候选。
+
+使用同一台机器上的 24 张不同截图交替先后运行两种扫描，排除读取图片和初始化模板的耗时。加速和全量扫描在这批图的共同缩放比例、候选类别、中心和模板等级上均一致。7 张回退到全量扫描。单帧中位耗时从 1.948 秒降至 0.419 秒，均值从 1.985 秒降至 0.964 秒。其中单独选出的 5 张回归图有 3 张回退，中位耗时从 1.966 秒增加到 2.101 秒。样本含同一对手在不同阶段的画面，算法输出一致不能证明识别正确或其他场景也会提速。
+
+实际使用前仍需核对备战画面。`level` 只代表最接近的素材等级，无法据此确定真实等级、库存或实战收益。此脚本只用于离线复核。
