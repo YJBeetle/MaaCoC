@@ -12,6 +12,10 @@ find "$DEST" -type f ! -name .gitkeep -delete
 copied=0
 for file in vendor/bin/*; do
     case "$file" in
+        # These controllers capture or drive the Linux desktop. Both Wayland
+        # backends link MaaLinuxControlUnit, which pulls in libei and PipeWire.
+        # MaaCoC uses the Android controller and the headless controller only.
+        */libMaaLinuxControlUnit.so*|*/libMaaKWinControlUnit.so*|*/libMaaWlRootsControlUnit.so*) continue ;;
         *.dylib|*.so|*.so.*|*.dll) cp -f "$file" "$DEST"/ && copied=$((copied + 1)) ;;
         *) ;;
     esac
