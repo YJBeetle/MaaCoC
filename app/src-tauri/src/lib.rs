@@ -693,6 +693,14 @@ fn panel_sizes(runner: &Runner) -> Result<String, String> {
     Ok(format!("物理 {physical} · 当前 {current}"))
 }
 
+const RESET_ERROR: &str = "恢复默认分辨率失败: ";
+
+fn clear_reset_error(error: &mut String) {
+    if let Some((before, _)) = error.split_once(RESET_ERROR) {
+        error.truncate(before.strip_suffix('。').unwrap_or(before).len());
+    }
+}
+
 /// `wm size` through the framework's own channel: pin the panel to the 16:9
 /// logical size the assets were cropped for, or hand the phone its stock
 /// geometry back. Re-reads the panel so the stage badge shows the new size.
@@ -704,6 +712,9 @@ async fn screen_size(state: State<'_, AppState>, reset: bool) -> Result<(), Stri
             let runner = inner.runner.as_mut().ok_or("尚未连接设备")?;
             runner.set_screen_size(reset).map_err(|err| err.to_string())?;
             inner.panel = panel_sizes(runner)?;
+            if reset {
+                clear_reset_error(&mut inner.task_error);
+            }
             inner.last_reco = 0;
             Ok(())
         })
@@ -725,7 +736,7 @@ fn restore_after_farming(inner: &mut Inner) {
         if !inner.task_error.is_empty() {
             inner.task_error.push('。');
         }
-        inner.task_error.push_str(&format!("恢复默认分辨率失败: {err}"));
+        inner.task_error.push_str(&format!("{RESET_ERROR}{err}"));
     }
 }
 
@@ -1280,5 +1291,18 @@ mod tests {
                 "themeMode"
             ]
         );
+    }
+}
+
+#[test]
+fn manual_reset_preserves_other_task_errors() {
+    for (previous, expected) in [
+        ("恢复默认分辨率失败: timeout", ""),
+        ("超时。恢复默认分辨率失败: timeout", "超时"),
+        ("读取失败", "读取失败"),
+    ] {
+        let mut error = previous.to_owned();
+        clear_reset_error(&mut error);
+        assert_eq!(error, expected);
     }
 }

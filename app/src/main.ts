@@ -120,7 +120,7 @@ const ui = {
 };
 
 const writes = new SettingsQueue();
-const runPage = new RunPage({ toggleRun });
+const runPage = new RunPage({ toggleRun, changeScreenSize });
 let armyAction: "read" | "apply" | null = null;
 let armyStarting = false;
 let linking = false;
@@ -276,11 +276,14 @@ let sizeBusy = false;
     re-reads the panel afterwards, so a status poll picks up the new size and
     the stage badge updates itself. */
 async function changeScreenSize(reset: boolean) {
+  if (state.status.phase !== "ready" || state.status.connectionFailures || state.runAction || linking || armyStarting || sizeBusy) return;
   state.error = "";
+  generation++;
   sizeBusy = true;
   render();
   try {
     await api.setScreenSize(reset);
+    clearFrame();
     state.status = await api.status();
   } catch (err) {
     state.error = String(err);
@@ -414,7 +417,7 @@ async function requestFrame() {
 }
 
 async function tick() {
-  if (tickInFlight || linking || armyStarting || state.runAction) return;
+  if (tickInFlight || linking || armyStarting || sizeBusy || state.runAction) return;
   const current = generation;
   tickInFlight = true;
   try {

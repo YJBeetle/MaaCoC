@@ -42,15 +42,19 @@ export class RunPage {
   private lastShowMisses = false;
   private resourceKey = "";
   private readonly resolution = el("span", { class: "run-resolution", id: "panel-size" });
+  private readonly resetSize = el("md-text-button", { text: "恢复默认", "aria-label": "恢复默认分辨率" });
   private readonly actions = el("div", { class: "actions", id: "actions" });
   readonly element: HTMLElement;
 
-  constructor(actions: { toggleRun: () => Promise<void> }) {
+  constructor(actions: { toggleRun: () => Promise<void>; changeScreenSize: (reset: boolean) => Promise<void> }) {
     this.fab.append(el("md-icon", { slot: "icon", text: "play_arrow" }), this.actionLabel);
     this.fab.addEventListener("click", () => void actions.toggleRun());
     const policy = el("div", { class: "run-plan" });
     policy.append(this.strategy, this.policy);
-    this.actions.append(this.fab, policy, this.resolution);
+    const screen = el("div", { class: "run-screen" });
+    screen.append(this.resolution, this.resetSize);
+    this.resetSize.addEventListener("click", () => void actions.changeScreenSize(true));
+    this.actions.append(this.fab, policy, screen);
     const overviewTop = el("div", { class: "run-overview-heading" });
     overviewTop.append(this.battles, this.duration);
     this.overview.append(this.stageLabel, overviewTop);
@@ -93,9 +97,10 @@ export class RunPage {
     const filter = !lootFilter.enabled ? "不筛选收益" : stopWhenFull && lootFilter.adaptToStorage ? "按余量筛选" : "收益筛选已开启";
     this.policy.textContent = `${stopWhenFull ? "三项全满后停止" : "满仓停止未开启"} · ${filter}`;
     this.overview.classList.toggle("is-running", running);
-    this.resolution.textContent = state.frame && state.settings.frameIntervalMs
-      ? `${state.frame.width}×${state.frame.height}` : "";
+    this.resolution.textContent = connected ? state.status.panel.split(" · ")[1] ?? "" : "";
     this.resolution.title = state.status.panel;
+    this.resetSize.toggleAttribute("disabled", phase !== "ready" || pending || state.sizeBusy || !!state.status.connectionFailures);
+    this.resetSize.title = running ? "停止任务后可恢复分辨率" : connected ? "恢复手机默认分辨率" : "请先连接手机";
 
     this.preview.render(state);
     this.battle.render(connected && !army && state.runAction !== "starting" ? state.status : {});
