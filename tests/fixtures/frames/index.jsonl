@@ -125,3 +125,6 @@
 {"file":"0072-CloudsEn.png","node":"BattleReady","width":1280,"height":720,"label":"新对手云层未散时已可识别结束按钮","expected_hit":true}
 {"file":"0072-CloudsEn.png","node":"FindNext","width":1280,"height":720,"label":"云层遮挡时等待下一帧，不盲点换人","expected_hit":false}
 {"file":"0073-OpponentEn.png","node":"FindNext","width":1280,"height":720,"label":"同一对手云层散去后可以检查收益","expected_hit":true}
+{"file":"0074-ChestSnackContinueEn.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"英文战斗糕点已送入临时仓库，点击继续","expected_hit":true}
+{"file":"0074-ChestSnackContinueEn.png","node":"OpenBoxRemaining","width":1280,"height":720,"label":"英文糕点奖励页不能再次开箱","expected_hit":false}
+{"file":"0066-StarBonusClaim.png","node":"OpenBoxContinue","width":1280,"height":720,"label":"胜利之星领取按钮不能当作宝箱奖励继续按钮","expected_hit":false}
