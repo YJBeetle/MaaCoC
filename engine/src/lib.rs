@@ -2,6 +2,9 @@
 
 pub mod army;
 pub mod battle_cards;
+pub mod battlefield;
+pub mod boundary;
+pub mod buildings;
 mod card_count;
 pub mod events;
 pub mod frames;

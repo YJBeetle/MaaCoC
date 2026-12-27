@@ -25,7 +25,7 @@ pub fn analyze_preparation(image: &MaaImageBuffer) -> Option<ScoutAdvice> {
     analyze_bgr(image.raw_data()?)
 }
 
-fn analyze_bgr(frame: &[u8]) -> Option<ScoutAdvice> {
+pub(crate) fn centers_bgr(frame: &[u8]) -> Option<Vec<[i32; 2]>> {
     if frame.len() != 1280 * 720 * 3 {
         return None;
     }
@@ -136,6 +136,14 @@ fn analyze_bgr(frame: &[u8]) -> Option<ScoutAdvice> {
             }
         }
     }
+    Some(centers)
+}
+
+fn analyze_bgr(frame: &[u8]) -> Option<ScoutAdvice> {
+    advise(centers_bgr(frame)?)
+}
+
+pub(crate) fn advise(mut centers: Vec<[i32; 2]>) -> Option<ScoutAdvice> {
     let left = centers.iter().filter(|p| p[0] < 590).count();
     let right = centers.iter().filter(|p| p[0] > 690).count();
     let side = if left >= right + 2 {

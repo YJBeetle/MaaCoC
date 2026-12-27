@@ -434,6 +434,7 @@ fn replay(assets: &Path, path: &Path) -> Result<(), Error> {
                 "cards"
             }
             .into();
+            row["analysis"] = serde_json::to_value(maacoc_engine::battlefield::analyze(&image, &cards, trial.hit))?;
             row["cards"] = serde_json::to_value(&cards)?;
             if trial.hit {
                 if let Some(plan) = maacoc_engine::strategy::recommend(&cards) {

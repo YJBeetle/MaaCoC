@@ -110,6 +110,7 @@ export function createMockApi(): EngineApi {
       return [{ label: "模拟设备", address: "preview" }];
     },
     async recognizedCards() { return status.recognizedCards ?? []; },
+    async analyzeBattle() { throw new Error("请在桌面客户端中分析截图。"); },
     async armyCards() { return cards; },
     async readArmy() { settings = { ...settings, army: structuredClone(sampleArmy) }; status = { ...status, phase: "ready", detail: "已读取手机卡组" }; return status; },
     async readArmyResult() { return settings; },

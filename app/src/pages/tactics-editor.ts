@@ -3,7 +3,11 @@ import { validateTactics } from "../tactics";
 import { el } from "../dom";
 import { cardName, tacticPoint } from "./army-tools";
 
+import { BattlePreview, type BattleAnalysis } from "./battle-preview";
+import "./battle-preview.css";
+
 export class TacticsEditor {
+  private readonly preview: BattlePreview;
   readonly element = el("div", { class: "tactics-editor" });
   private key = "";
   private settings!: Settings;
@@ -15,7 +19,9 @@ export class TacticsEditor {
   private image = "";
   private frame: Frame | null = null;
 
-  constructor(private persist: (next: Partial<Settings>) => Promise<void>) {}
+  constructor(private persist: (next: Partial<Settings>) => Promise<void>, analyze: (dataUrl: string) => Promise<BattleAnalysis>) {
+    this.preview = new BattlePreview(analyze);
+  }
 
   clearImage() {
     if (this.image) this.key = "";
@@ -27,6 +33,7 @@ export class TacticsEditor {
     this.settings = settings;
     this.cards = cards;
     this.busy = busy;
+    this.preview.setBusy(busy);
     this.frame = frame;
     const plan = settings.tactics;
     const locked = busy || this.saving;
@@ -81,7 +88,7 @@ export class TacticsEditor {
     workspace.append(side, view);
     const help = el("p", { text: busy ? "流程运行中，停止后可编辑战术。" :
       "选择步骤后点击网格定位。按 1280 × 720 固定坐标投放，灰色区域不可选。不可用卡牌会跳过，剩余卡牌沿用通用策略。" });
-    this.element.replaceChildren(toolbar, help, workspace);
+    this.element.replaceChildren(toolbar, help, this.preview.element, workspace);
     const selected = side.querySelector<HTMLElement>('[aria-pressed="true"]');
     if (selected) side.scrollTop = selected.offsetTop - side.clientHeight / 2;
   }

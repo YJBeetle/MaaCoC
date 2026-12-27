@@ -74,6 +74,7 @@ async function loadApi(): Promise<EngineApi> {
       devices: () => call("devices"),
       nodes: () => call("nodes"),
       recognizedCards: readAt => call("recognized_cards", { readAt }),
+      analyzeBattle: dataUrl => call("analyze_battle", { dataUrl }),
       armyCards: () => call("army_cards"),
       readArmy: () => call("read_army"),
       readArmyResult: () => call("read_army_result"),
@@ -155,7 +156,7 @@ async function operateArmy(action: "read" | "apply") {
   render();
 }
 
-const armyPage = new ArmyPage(save, () => operateArmy("apply"), toggleRun, () => operateArmy("read"));
+const armyPage = new ArmyPage(save, () => operateArmy("apply"), toggleRun, () => operateArmy("read"), dataUrl => api.analyzeBattle(dataUrl));
 const statsPage = new StatsPage();
 const settingsPage = new SettingsPage(persist, {
   refreshDevices, changeScreenSize,

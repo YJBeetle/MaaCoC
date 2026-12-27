@@ -142,6 +142,7 @@ export interface EngineApi extends EvidenceApi {
   devices(): Promise<DeviceItem[]>;
   nodes(): Promise<string[]>;
   recognizedCards(readAt: number): Promise<RecognizedCard[]>;
+  analyzeBattle(dataUrl: string): Promise<import("./pages/battle-preview").BattleAnalysis>;
   armyCards(): Promise<ArmyCard[]>;
   applyArmy(): Promise<Status>;
   readArmy(): Promise<Status>;

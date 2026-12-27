@@ -483,6 +483,30 @@ fn read_army_cards<R: Runtime>(app: &AppHandle<R>) -> Result<Vec<maacoc_engine::
 }
 
 #[tauri::command]
+async fn analyze_battle<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    data_url: String,
+) -> Result<maacoc_engine::battlefield::Analysis, String> {
+    let assets = assets_dir(&app)?;
+    let encoded = data_url
+        .strip_prefix("data:image/png;base64,")
+        .filter(|s| s.len() <= 6 * 1024 * 1024)
+        .ok_or("无效的预览图片")?;
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| "图片解码失败")?;
+    state
+        .request(move |inner| {
+            if inner.task.is_some() {
+                return Err("请在当前任务结束后预览战术".into());
+            }
+            maacoc_engine::battlefield::from_png(&assets, &png).map_err(|err| err.to_string())
+        })
+        .await
+}
+
+#[tauri::command]
 async fn army_cards<R: Runtime>(app: AppHandle<R>) -> Result<Vec<maacoc_engine::army::ArmyCard>, String> {
     let assets = assets_dir(&app)?;
     let mut cards = read_army_cards(&app)?;
@@ -1022,6 +1046,7 @@ pub fn run() {
             devices,
             nodes,
             recognized_cards,
+            analyze_battle,
             army_cards,
             apply_army,
             read_army,

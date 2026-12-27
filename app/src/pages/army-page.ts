@@ -43,8 +43,9 @@ export class ArmyPage {
   private status!: Status;
   private tactics: TacticsEditor;
 
-  constructor(private persist: (next: Partial<Settings>) => Promise<void>, apply: () => Promise<void>, stop: () => Promise<void>, read: () => Promise<void>) {
-    this.tactics = new TacticsEditor(persist);
+  constructor(private persist: (next: Partial<Settings>) => Promise<void>, apply: () => Promise<void>, stop: () => Promise<void>, read: () => Promise<void>,
+    analyze: (dataUrl: string) => Promise<import("./battle-preview").BattleAnalysis>) {
+    this.tactics = new TacticsEditor(persist, analyze);
     const tabs = el("div", { class: "army-sections", role: "tablist", "aria-label": "配卡工作区" });
     const library = el("section", { class: "army-library card" });
     const toolbar = el("div", { class: "army-library-toolbar" });
