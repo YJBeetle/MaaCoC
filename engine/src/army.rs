@@ -317,16 +317,39 @@ pub fn register(resource: &Resource) -> crate::Result<()> {
 
 const ARMY_LAST_SEARCH_PAGE: usize = 11;
 
+/// Reading and editing use the same village and battle-menu controls. Both
+/// the sword and the checked chest open the menu, never matchmaking directly.
+fn add_navigation(nodes: &mut Value, after_overview: &str, not_ready: &str) {
+    nodes["ArmyApply"] = json!({
+        "next":["ArmyReload","ArmyOverview","ArmyEditFromBattle","ArmyOpenBattle"],
+        "timeout":2000,"on_error":not_ready
+    });
+    nodes["ArmyOpenBattle"] = json!({
+        "recognition":"TemplateMatch","template":["Army/UI/BattleVillage.png","AttackStart/CheckedChest.png"],
+        "roi":[20,540,200,180],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,
+        "target":true,"post_delay":800,"next":"ArmyEditFromBattle","timeout":3000,"on_error":"ArmyFailed"
+    });
+    nodes["ArmyEditFromBattle"] = json!({
+        "recognition":"TemplateMatch","template":["Army/UI/EditFromBattle.png","Army/UI/EditFromBattleCurrent.png"],
+        "roi":[55,620,260,100],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,
+        "target":true,"post_delay":800,"next":"ArmyOverview","timeout":3000,"on_error":"ArmyFailed"
+    });
+    nodes["ArmyReload"] = json!({
+        "recognition":"OCR","expected":"重新载入游戏","roi":[250,400,380,70],
+        "action":"Click","post_delay":4000,"next":"ArmyApply","timeout":1000,"on_error":not_ready
+    });
+    nodes["ArmyOverview"] = json!({
+        "recognition":"TemplateMatch","template":"Army/UI/Overview.png","roi":[380,0,100,140],"threshold":0.95,
+        "action":"Click","target":true,"target_offset":[-150,0,20,30],"post_delay":500,
+        "next":after_overview,"timeout":2000,"on_error":"ArmyFailed"
+    });
+}
+
 /// Every search has a finite page budget. Failed checks lead to StopTask.
 pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
     plan.validate(cards)?;
     let groups: BTreeMap<_, _> = cards.iter().map(|card| (&card.id, &card.group)).collect();
     let mut nodes = json!({
-        "ArmyApply": {"next":["ArmyReload","ArmyOverview","ArmyEditFromBattle","ArmyOpenBattle"],"timeout":2000,"on_error":"ArmyFailed"},
-        "ArmyOpenBattle":{"recognition":"TemplateMatch","template":"Army/UI/BattleVillage.png","roi":[20,540,200,180],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyEditFromBattle","timeout":3000,"on_error":"ArmyFailed"},
-        "ArmyEditFromBattle":{"recognition":"TemplateMatch","template":["Army/UI/EditFromBattle.png","Army/UI/EditFromBattleCurrent.png"],"roi":[55,620,260,100],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyOverview","timeout":3000,"on_error":"ArmyFailed"},
-        "ArmyReload":{"recognition":"OCR","expected":"重新载入游戏","roi":[250,400,380,70],"action":"Click","post_delay":4000,"next":"ArmyApply"},
-        "ArmyOverview":{"recognition":"TemplateMatch","template":"Army/UI/Overview.png","roi":[380,0,100,140],"threshold":0.95,"action":"Click","target":true,"target_offset":[-150,0,20,30],"post_delay":500,"next":"ArmyCapacity","timeout":2000,"on_error":"ArmyFailed"},
         "ArmyCapacity":{"recognition":"Custom","custom_recognition":"ArmyInspect","custom_recognition_param":{"mode":"init"},"timeout":0,"on_error":"ArmyFailed"},
         "ArmyReady":{"recognition":"Custom","custom_recognition":"ArmyInspect","custom_recognition_param":{"mode":"ready","plan":plan,"groups":groups},"timeout":0,"on_error":"ArmyFailed"},
         "ArmyComplete":{"action":"StopTask","focus":"配卡完成"},
@@ -472,6 +495,7 @@ pub fn pipeline(plan: &ArmyPlan, cards: &[ArmyCard]) -> crate::Result<Value> {
             node["count"] = json!(1);
         }
     }
+    add_navigation(&mut nodes, "ArmyCapacity", "ArmyFailed");
     Ok(nodes)
 }
 
@@ -519,7 +543,8 @@ pub fn register_reader(resource: &Resource) -> crate::Result<ReadResult> {
             let (x, y, stride, slots, width, region) = match group {
                 "Unit" => (562,201,98,6,92,[554,193,665,113]),
                 "Spell" => (562,373,98,4,92,[554,368,426,115]),
-                _ => (998,373,64,3,64,[993,368,226,115]),
+                // The overlapping 64 px templates start at x ≈ 995, 1058 and 1121.
+                _ => (995,371,63,3,64,[993,368,226,115]),
             };
             let mut matches: BTreeMap<i32, Vec<(f64, ArmyCard, maa_framework::common::Rect)>> = BTreeMap::new();
             for card in cards.iter().filter(|c| c.group == group) {
@@ -565,18 +590,15 @@ pub fn register_reader(resource: &Resource) -> crate::Result<ReadResult> {
 }
 
 pub fn read_pipeline(cards: &[ArmyCard]) -> Value {
-    json!({
-        "ArmyApply":{"next":["ArmyReload","ArmyOverview","ArmyEditFromBattle","ArmyOpenBattle"],"timeout":2000,"on_error":"ArmyReadNotReady"},
+    let mut nodes = json!({
         "ArmyReadNotReady":{"action":"StopTask","focus":"未找到村庄或配兵界面，请回到村庄或打开配兵界面后重试；未修改部队"},
-        "ArmyOpenBattle":{"recognition":"TemplateMatch","template":"Army/UI/BattleVillage.png","roi":[20,540,200,180],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyEditFromBattle","timeout":3000,"on_error":"ArmyFailed"},
-        "ArmyEditFromBattle":{"recognition":"TemplateMatch","template":["Army/UI/EditFromBattle.png","Army/UI/EditFromBattleCurrent.png"],"roi":[55,620,260,100],"threshold":0.95,"action":"LongPress","duration":150,"pressure":255,"target":true,"post_delay":800,"next":"ArmyOverview","timeout":3000,"on_error":"ArmyFailed"},
-        "ArmyReload":{"recognition":"OCR","expected":"重新载入游戏","roi":[250,400,380,70],"action":"Click","post_delay":4000,"next":"ArmyApply"},
-        "ArmyOverview":{"recognition":"TemplateMatch","template":"Army/UI/Overview.png","roi":[380,0,100,140],"threshold":0.95,"action":"Click","target":true,"target_offset":[-150,0,20,30],"post_delay":500,"next":"ArmyReadCurrent","timeout":2000,"on_error":"ArmyFailed"},
         "ArmyReadCurrent":{"recognition":"Custom","custom_recognition":"ArmyRead","custom_recognition_param":cards,"next":"ArmyClose","timeout":0,"on_error":"ArmyFailed"},
         "ArmyClose":{"recognition":"ColorMatch","roi":[0,0,1,1],"lower":[0,0,0],"upper":[255,255,255],"count":1,"action":"Click","target":[1208,80,1,1],"next":"ArmyReadComplete"},
         "ArmyReadComplete":{"action":"StopTask","focus":"已读取手机卡组"},
         "ArmyFailed":{"action":"StopTask","focus":"读取卡组失败，未修改部队"}
-    })
+    });
+    add_navigation(&mut nodes, "ArmyReadCurrent", "ArmyReadNotReady");
+    nodes
 }
 
 #[cfg(test)]
@@ -640,6 +662,16 @@ mod tests {
                 true,
             ),
             (
+                "ArmyOpenBattle",
+                include_bytes!("../../tests/fixtures/frames/0069-VillageCheckedChest.png").as_slice(),
+                true,
+            ),
+            (
+                "ArmyOpenBattle",
+                include_bytes!("../../tests/fixtures/army/battle-menu.png").as_slice(),
+                false,
+            ),
+            (
                 "ArmyEditFromBattle",
                 include_bytes!("../../tests/fixtures/army/battle-menu.png").as_slice(),
                 true,
@@ -670,8 +702,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn updated_army_overview_reads_every_category_without_changing_troops() {
+    fn read_overview(image: &[u8]) -> ArmyPlan {
         let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../assets");
         let cards: Vec<ArmyCard> = serde_json::from_str(include_str!("../../assets/army.json")).unwrap();
         let runner = crate::Runner::connect(&assets, crate::DeviceTarget::Headless, None).unwrap();
@@ -684,13 +715,18 @@ mod tests {
             runner.tasker(),
             runner.bus(),
             "ArmyReadCurrent",
-            include_bytes!("../../tests/fixtures/army/edit-overview.png"),
+            image,
             None,
             None,
         )
         .unwrap();
         assert!(trial.hit, "{}", trial.summary());
-        let plan = runner.take_read_army().unwrap();
+        runner.take_read_army().unwrap()
+    }
+
+    #[test]
+    fn updated_army_overview_reads_every_category_without_changing_troops() {
+        let plan = read_overview(include_bytes!("../../tests/fixtures/army/edit-overview.png"));
         for (group, expected) in [("Unit/", 17), ("Spell/", 11), ("Siege/", 3)] {
             assert_eq!(
                 plan.entries
@@ -703,6 +739,25 @@ mod tests {
             );
         }
         eprintln!("读取结果: {plan:?}");
+    }
+
+    #[test]
+    fn reads_overlapping_siege_slots_with_barracks_in_third_slot() {
+        let plan = read_overview(include_bytes!("../../tests/fixtures/army/overview-siege-barracks.png"));
+        let siege: Vec<_> = plan
+            .entries
+            .iter()
+            .filter(|e| e.id.starts_with("Siege/"))
+            .map(|e| (e.id.as_str(), e.count))
+            .collect();
+        assert_eq!(
+            siege,
+            [
+                ("Siege/BattleDrill", 1),
+                ("Siege/FlameFlinger", 1),
+                ("Siege/SiegeBarracks", 1)
+            ]
+        );
     }
 
     #[test]
@@ -726,6 +781,8 @@ mod tests {
             (pipeline(&plan, &cards).unwrap(), false),
             (verification_pipeline(&plan, &cards).unwrap(), true),
         ] {
+            assert_eq!(nodes["ArmyOpenBattle"], read_pipeline(&[])["ArmyOpenBattle"]);
+            assert_eq!(nodes["ArmyOverview"]["next"], "ArmyCapacity");
             let mut pending = vec!["ArmyApply".to_owned()];
             let mut visited = BTreeSet::new();
             while let Some(name) = pending.pop() {

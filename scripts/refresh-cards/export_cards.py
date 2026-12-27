@@ -176,6 +176,12 @@ HERO_ICON_BOUNDS = (-83, -144.5, 83, 80.5)
 # 飞艇肖像的原始画布是 166×180，不能套普通兵的正方形留白。
 BLIMP_ICON_BOUNDS = (-83, -128, 83, 52)
 BLIMP_FACE_BOX = (5.35, 12.85, 74.65, 82.15)
+# 军队总览中，攻城训练营的 180×180 画布中心比 SC 原点高 6。
+# 直接按可见网格的最大半径居中会把它缩小成 192×192 画布上的图标。
+ARMY_SIEGE_BOUNDS = {
+    "BattleBlimp": BLIMP_ICON_BOUNDS,
+    "SiegeBarracks": (-90, -96, 90, 84),
+}
 # 数量、等级等动态内容由 MAAFW 的 green_mask 跳过。
 UNIT_MASKS = ((0.39, 0.03, 0.95, 0.2), (0.06, 0.68, 0.4, 0.91))
 # 活动援军的箱子、数量和蓝色等级徽章覆盖范围更大，窄边缘受缩放影响。
@@ -404,7 +410,7 @@ def render_army_cards(sc, out):
                 current_base = list(renderer.meshes(base_id, layer=sc.layer_index(base_id, "bg")))
                 renderer.draw_meshes(current, current_base, renderer.bounds(current_base, 0))
                 icon = Image.new("RGBA", (108, 108))
-                current_bounds = BLIMP_ICON_BOUNDS if card.name == "BattleBlimp" else unit_icon_bounds(renderer.bounds(face, 0))
+                current_bounds = ARMY_SIEGE_BOUNDS.get(card.name, face_bounds)
                 renderer.draw_meshes(icon, face, current_bounds)
                 current.alpha_composite(icon, (4, 4))
                 current = current.convert("RGB")
@@ -416,7 +422,7 @@ def render_army_cards(sc, out):
                 x0, y0, x1, y1 = box
                 draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=GREEN[:3])
             if group == "Siege":
-                # 三辆战车在总览中以 64 像素间距重叠；只匹配未遮挡的左侧。
+                # 总览中三辆战车的左边缘相隔约 63 像素，只保留左侧 64 像素。
                 current = current.crop((0, 0, 64, 92))
             current.save(target / f"{card.name}-current.png")
             catalog.append(dict(id=f"{group}/{card.name}", group=group,
