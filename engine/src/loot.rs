@@ -85,6 +85,9 @@ pub fn apply_override(pipeline: &mut Value, filter: &LootFilter) {
         return;
     }
     let accept_next = pipeline["FindNext"]["next"].as_str().unwrap_or("SlideLeft").to_owned();
+    // Clouds can reveal End Battle before Next. A new search must wait for
+    // Next. AttackLoop still handles resuming a battle after a timeout.
+    pipeline["AttackStartAgain"]["next"] = json!(["ConnectionLostRetry", "FindNext"]);
     pipeline["FindNext"] = json!({"next":"LootCheck"});
     pipeline["LootCheck"] = json!({"custom_recognition_param":{"filter":filter,"accept_next":accept_next}});
 }
@@ -403,6 +406,50 @@ mod tests {
         f.min_gold_elixir = 0;
         f.min_dark = 0;
         assert!(f.accepts([0, 0, 0], None));
+    }
+    #[test]
+    fn filtered_search_waits_for_next_instead_of_resuming_a_battle() -> crate::Result<()> {
+        let main = crate::pipeline::load(include_str!("../../assets/pipeline/main.json"))?;
+        let loot = crate::pipeline::load(include_str!("../../assets/pipeline/loot.json"))?;
+        let mut pipeline = crate::Strategy::default().pipeline_override();
+        apply_override(
+            &mut pipeline,
+            &LootFilter {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        for (entry, base) in [("AttackStartAgain", &main), ("LootSkip", &loot)] {
+            let next = pipeline[entry].get("next").unwrap_or(&base[entry]["next"]);
+            assert_eq!(next, &json!(["ConnectionLostRetry", "FindNext"]), "{entry}");
+            assert_eq!(base[entry]["on_error"], "AttackLoop");
+        }
+        assert!(main["AttackLoop"]["next"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("BattleReady")));
+        Ok(())
+    }
+
+    #[test]
+    fn english_opponent_loot_is_read_after_the_clouds_clear() -> crate::Result<()> {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let runner = crate::Runner::connect(&root.join("assets"), crate::DeviceTarget::Headless, None)?;
+        let trial = crate::trial::trial_node(
+            runner.resource(),
+            runner.tasker(),
+            runner.bus(),
+            "LootCheck",
+            include_bytes!("../../tests/fixtures/frames/0073-OpponentEn.png"),
+            None,
+            None,
+        )?;
+        assert!(trial.hit, "{}", trial.summary());
+        assert_eq!(
+            runner.latest_loot().unwrap().amounts,
+            Some([729_599, 1_238_526, 15_189])
+        );
+        Ok(())
     }
     #[test]
     fn filtering_preserves_the_camera_preset_and_resume_path() {

@@ -18,8 +18,8 @@
         "roi": [1005,440,253,146],
         "threshold": 0.9,
         "action": "Click",
-        "next": ["ConnectionLostRetry","FindNext","BattleReady"],
-        "timeout": 1000,
+        "next": ["ConnectionLostRetry","FindNext"],
+        "timeout": 10000,
         "on_error": "AttackLoop",
         "post_delay": 1500
     },

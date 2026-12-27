@@ -122,3 +122,6 @@
 {"file":"0070-IdleReloadEn.png","node":"FindMatch","width":1280,"height":720,"label":"弹窗后方仍能匹配的按钮，重载必须优先","expected_hit":true}
 {"file":"0071-MultiplayerEn.png","node":"ConnectionLostRetry","width":1280,"height":720,"label":"正常英文对战菜单不应触发重载","expected_hit":false}
 {"file":"0071-MultiplayerEn.png","node":"FindMatch","width":1280,"height":720,"label":"正常英文对战菜单可进入匹配","expected_hit":true}
+{"file":"0072-CloudsEn.png","node":"BattleReady","width":1280,"height":720,"label":"新对手云层未散时已可识别结束按钮","expected_hit":true}
+{"file":"0072-CloudsEn.png","node":"FindNext","width":1280,"height":720,"label":"云层遮挡时等待下一帧，不盲点换人","expected_hit":false}
+{"file":"0073-OpponentEn.png","node":"FindNext","width":1280,"height":720,"label":"同一对手云层散去后可以检查收益","expected_hit":true}
