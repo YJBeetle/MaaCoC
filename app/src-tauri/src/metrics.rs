@@ -249,7 +249,11 @@ impl Metrics {
                 self.search.close(event.at);
                 self.battle.since.get_or_insert(event.at);
             }
-            "ReturnHome" if self.battle.since.is_some() => {
+            // TryReturnHome can lead straight to the reward screen. Closing
+            // the segment consumes its start, so a chain of rewards counts once.
+            "ReturnHome" | "StarBonusClaim" | "RewardOkay" | "OpenBoxContinue" | "OpenBoxSkipConfirm"
+                if self.battle.since.is_some() =>
+            {
                 self.battle.close(event.at);
                 self.session.battles += 1;
             }
@@ -348,6 +352,27 @@ mod tests {
         m.observe(&event("Tactic0Gate", 120.0));
         assert_eq!(m.snapshot().average_search_ms, Some(8500));
         assert_eq!(m.snapshot().recoveries, 1);
+    }
+
+    #[test]
+    fn reward_without_return_button_closes_only_an_active_battle() {
+        for return_path in [
+            vec!["OpenBoxContinue"],
+            vec!["ReturnHome", "OpenBoxContinue"],
+            vec!["StarBonusClaim", "OpenBoxSkipConfirm", "OpenBoxContinue"],
+        ] {
+            let mut m = Metrics::default();
+            m.start();
+            m.observe(&event("OpenBoxContinue", 0.0));
+            m.observe(&event("SpreadZoom", 1.0));
+            for name in return_path {
+                m.observe(&event(name, 101.0));
+            }
+            m.observe(&event("AttackStart", 105.0));
+            m.observe(&event("AttackStartAgain", 110.0));
+            assert_eq!(m.snapshot().battles, 1);
+            assert_eq!(m.snapshot().average_battle_ms, Some(100000));
+        }
     }
 
     #[test]
