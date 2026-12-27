@@ -29,6 +29,7 @@ fn usage() {
         "用法: maacoc-engine <命令> [参数]
 
   army-read                      读取手机当前部队、法术和战车为 JSON
+  clan-games <帧.png> 或 --device 地址   只读当前屏可见的部落竞赛挑战
   army <配置.json>               替换部队、法术和战车并核对数量
   devices                        列出 ADB 设备
   snap [输出.png]                 截一帧，报告设备与匹配空间尺寸
@@ -67,6 +68,19 @@ fn run() -> Result<(), Error> {
         Some("load") => load(assets),
         Some("run") => battle(assets, &args, preferred.as_deref()),
         Some("army-read") => read_army(assets, preferred.as_deref()),
+        Some("clan-games") => {
+            // Keep stdout valid JSON even if a device-specific SDK probe fails.
+            maa_framework::set_stdout_level(maa_framework::sys::MaaLoggingLevelEnum_MaaLoggingLevel_Off as i32)?;
+            let png = if let Some(file) = args.get(1).filter(|s| !s.starts_with('-')) {
+                std::fs::read(file)?
+            } else {
+                let address = preferred.as_deref().ok_or("请提供竞赛页截图或 --device 设备地址")?;
+                Runner::connect_address(assets, Some(address))?.screencap_png()?
+            };
+            let report = maacoc_engine::clan_games::read(&png, false)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
         Some("army") => configure_army(assets, &args, preferred.as_deref()),
         Some("reco") => reco(assets, &args),
         Some("replay") => replay(assets, args.get(1).ok_or("缺少回放文件或目录")?.as_ref()),

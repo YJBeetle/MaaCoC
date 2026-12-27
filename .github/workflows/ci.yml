@@ -71,6 +71,8 @@ jobs:
           cache-dependency-path: app/package-lock.json
       - name: 离线验证发布完整性
         run: python3 scripts/test_publish_release.py
+      - name: 验证部落竞赛任务表导出
+        run: python3 scripts/clan-games/test_export_tasks.py
       - run: npm ci
         working-directory: app
       - run: node --experimental-strip-types --test tests/*.test.ts

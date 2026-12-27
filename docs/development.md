@@ -72,6 +72,10 @@ cargo run --bin maacoc-engine -- regress
 - `patch` 默认只显示差异。加 `--write` 才会定点写入 [main.json](../assets/pipeline/main.json)，保留注释和排版。
 - 修改模板或阈值后运行 `regress`。索引中的 `expected_hit` 默认是 `true`，灰卡等反例应设为 `false`。
 
+### 部落竞赛离线回放
+
+运行 `cargo run --bin maacoc-engine -- clan-games tests/fixtures/clan-games/top.png` 查看当前屏的任务与推荐。另两帧 `bottom.png` 和 `active.png` 分别覆盖滚动后的列表和进行中的任务。测试样本已遮去玩家及部落信息。任务表与图标特征的更新步骤见[导出说明](../scripts/clan-games/README.md)。
+
 ### 更新识别素材
 
 按[提取工具说明](../scripts/refresh-cards/README.md)安装 Python 依赖。把本地资源包路径填入 `APK`，先在独立目录导出，保留仓库中经真机校准的模板。

@@ -18,3 +18,4 @@
 *.so binary
 *.zip binary
 *.node binary
+*.bin binary

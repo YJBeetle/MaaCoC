@@ -1785,6 +1785,7 @@ dependencies = [
 name = "maacoc-engine"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "maa-framework",
  "serde",
  "serde_json",

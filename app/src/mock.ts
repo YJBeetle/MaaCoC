@@ -1,4 +1,4 @@
-import type { EngineApi, Frame, NodeEvent, Settings, Status } from "./api";
+import type { ClanGamesReport, EngineApi, Frame, NodeEvent, Settings, Status } from "./api";
 import { DEFAULT_SETTINGS } from "./api";
 import frameUrl from "../../tests/fixtures/frames/0003-FindUnit.png?url";
 import catalog from "../../assets/army.json";
@@ -10,6 +10,45 @@ const sampleArmy = { entries: [
   { id: "Unit/3_Giant", count: 4 }, { id: "Spell/SpellLightning", count: 3 },
   { id: "Siege/WallWrecker", count: 1 },
 ] };
+
+function sampleClanGames(mode: string | null): ClanGamesReport {
+  const active = mode === "active";
+  const unread = mode === "unread";
+  // Eight complete cards are visible in each of the three captured boards.
+  const first = active ? 0 : mode === "top" ? 1 : 5;
+  const building = "常见建筑，普通刷资源可累计摧毁";
+  const tasks: [string, string, number, string?][] = [
+    ["家乡 · 摧毁建筑工人小屋", "累计摧毁 15 座建筑工人小屋", 600],
+    ["夜世界 · 摧毁率", "累计摧毁率达到 200%", 200],
+    ["家乡 · 摧毁部落城堡", "累计摧毁 1 座部落城堡", 200],
+    ["家乡 · 摧毁迫击炮", "累计摧毁 4 座迫击炮", 150],
+    ["家乡 · 摧毁金矿", "累计摧毁 10 座金矿", 300, building],
+    ["夜世界 · 摧毁时光钟楼", "累计摧毁 2 座时光钟楼", 200],
+    ["家乡 · 摧毁暗黑法术工厂", "累计摧毁 2 座暗黑法术工厂", 300],
+    ["夜世界 · 摧毁空中炸弹发射器", "累计摧毁 2 座空中炸弹发射器", 300],
+    ["家乡 · 摧毁兵营", "累计摧毁 16 座兵营", 600, building],
+    ["家乡 · 胜利之星", "累计取得 3 星", 200, "沿用当前配兵，多场获星可累加"],
+    ["家乡 · 摧毁实验室", "累计摧毁 4 座实验室", 600],
+    ["夜世界 · 摧毁守卫岗哨", "累计摧毁 2 座守卫岗哨", 300],
+    ["家乡 · 累计掠夺金币", "累计掠夺 800000 金币", 300, "沿用当前配兵，多场掠夺可累加"],
+  ];
+  return {
+    readAt: Date.now() - (mode === "expired" ? 120_000 : 0),
+    remainingMinutes: unread ? null : mode === "expired" ? 1 : active ? 889 : mode === "top" ? 676 : 679,
+    personal: active ? 5600 : 6200, personalGoal: unread ? null : 10000,
+    clan: unread ? null : active ? 42000 : 42600, clanGoal: 50000,
+    note: unread ? "部分积分和时间未读清，请等画面稳定后重试。" : active ? "已有进行中的挑战，暂不推荐其他任务"
+      : "优先推荐无需调整配兵和战术、可在家乡多次进攻中累计完成的高分任务",
+    tasks: tasks.slice(first, first + 8).map(([title, description, points, reason], index) => {
+      const current = active && index === 0;
+      return {
+        slot: index + 1, title, description, icon: null, points: unread && index === 1 ? null : points,
+        active: current, progress: current ? "0/15" : null, recommended: title === "家乡 · 摧毁兵营",
+        reason: current ? "继续当前挑战即可，不会切换任务" : active ? "" : reason ?? "",
+      };
+    }),
+  };
+}
 
 /** Browser-only stand-in so the UI can be driven and asserted without a phone
     or a native window. Loaded only from a dev build. */
@@ -35,6 +74,7 @@ const SCRIPT: Array<Partial<NodeEvent> & { at: number; node: string; kind: strin
 
 export function createMockApi(): EngineApi {
   let settings: Settings = { ...DEFAULT_SETTINGS };
+  let clanReads = 0;
   if (new URLSearchParams(location.search).get("army") === "sample") settings.army = structuredClone(sampleArmy);
   let status: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "" };
   if (new URLSearchParams(location.search).get("cards") === "sample") {
@@ -108,6 +148,14 @@ export function createMockApi(): EngineApi {
     },
     async devices() {
       return [{ label: "模拟设备", address: "preview" }];
+    },
+    async readClanGames() {
+      const mode = new URLSearchParams(location.search).get("clan");
+      clanReads++;
+      if (mode === "wrong") throw new Error("未找到完整的挑战卡片，请打开「部落竞赛 → 挑战」并关闭遮挡窗口");
+      if (mode === "error" || (mode === "retry" && clanReads === 2)) throw new Error("截图超时");
+      if (mode === "slow") await new Promise(resolve => setTimeout(resolve, 2000));
+      return sampleClanGames(mode);
     },
     async recognizedCards() { return status.recognizedCards ?? []; },
     async analyzeBattle() { throw new Error("请在桌面客户端中分析截图。"); },

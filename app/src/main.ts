@@ -21,6 +21,7 @@ import { el } from "./dom";
 import { RunPage } from "./pages/run-page";
 import { StatsPage } from "./pages/stats-page";
 import { ArmyPage } from "./pages/army-page";
+import { ClanGamesPage } from "./pages/clan-games-page";
 import { SettingsPage } from "./pages/settings-page";
 import { runStage } from "./battle-panel";
 import { SettingsQueue, mergeSettings, requireDevice, selectAddress, type SettingsPatch } from "./session";
@@ -36,7 +37,7 @@ const stateLabels: Record<Phase, string> = {
 const idle: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "" };
 
 const state = {
-  page: "run" as "run" | "stats" | "settings" | "army",
+  page: "run" as "run" | "stats" | "settings" | "army" | "clan",
   status: idle,
   buildInfo: null as BuildInfo | null,
   history: [] as MetricsSnapshot[],
@@ -69,6 +70,7 @@ async function loadApi(): Promise<EngineApi> {
       mode: "tauri",
       buildInfo: () => call("build_info"),
       history: () => call("history"),
+      readClanGames: () => call("read_clan_games"),
       listEvidence: () => call("list_evidence"),
       readEvidence: id => call("read_evidence", { id }),
       devices: () => call("devices"),
@@ -157,6 +159,7 @@ async function operateArmy(action: "read" | "apply") {
 }
 
 const armyPage = new ArmyPage(save, () => operateArmy("apply"), toggleRun, () => operateArmy("read"), dataUrl => api.analyzeBattle(dataUrl));
+const clanPage = new ClanGamesPage(() => api.readClanGames());
 const statsPage = new StatsPage();
 const settingsPage = new SettingsPage(persist, {
   refreshDevices, changeScreenSize,
@@ -176,6 +179,7 @@ function buildShell() {
   for (const [key, icon, label] of [
     ["run", "play_arrow", "挂机"],
     ["army", "style", "配卡"],
+    ["clan", "emoji_events", "竞赛"],
     ["stats", "insights", "战果"],
     ["settings", "settings", "设置"],
   ] as const) {
@@ -204,6 +208,7 @@ function buildShell() {
   const main = el("div", { class: "main" });
   ui.pages.run = runPage.element;
   ui.pages.army = armyPage.element;
+  ui.pages.clan = clanPage.element;
   ui.pages.stats = statsPage.element;
   ui.pages.settings = settingsPage.element;
 
@@ -353,7 +358,7 @@ function go(page: string) {
   for (const item of document.querySelectorAll<HTMLElement>(".rail-item")) {
     item.setAttribute("aria-current", String(item.dataset.page === page));
   }
-  const titles: Record<string, string> = { run: "挂机刷资源", stats: "战果", settings: "设置", army: "自定义配卡" };
+  const titles: Record<string, string> = { run: "挂机刷资源", stats: "战果", settings: "设置", army: "自定义配卡", clan: "部落竞赛" };
   ui.title.textContent = titles[page];
   // The action row lives inside the run page, so switching pages hides it.
   const body = document.querySelector<HTMLElement>(".page")!;
@@ -389,12 +394,17 @@ function render() {
   if (ui.meta.title !== ui.meta.textContent) ui.meta.title = ui.meta.textContent;
 
   renderConnection();
+  // Invalidate any snapshot, even on another tab, if the device disconnects.
+  clanPage.update(state.status, state.settings.preferredDevice,
+    linking || sizeBusy || !!armyAction || !!state.runAction || !!state.pollError);
 
   if (probing) probeLayout();
   if (state.page === "run") {
     runPage.render({ ...state, sizeBusy: sizeBusy || linking || armyStarting });
   } else if (state.page === "army") {
     armyPage.render(state);
+  } else if (state.page === "clan") {
+    clanPage.render();
   } else if (state.page === "stats") {
     statsPage.render(state);
   } else {
@@ -493,7 +503,7 @@ function devOverrides() {
   // WKWebView screenshot can be measured instead of guessed at from Chrome.
   probing = params.get("probe") === "1";
   const page = params.get("page");
-  if (page === "run" || page === "stats" || page === "settings" || page === "army") state.page = page;
+  if (page === "run" || page === "stats" || page === "settings" || page === "army" || page === "clan") state.page = page;
   const theme = params.get("theme");
   if (theme === "light" || theme === "dark" || theme === "system") state.settings.themeMode = theme;
   if (params.get("connect") === "1") state.autoConnect = true;

@@ -1,6 +1,30 @@
 export interface ArmyCard { id: string; group: string; name: string; preview: string; }
 export interface ArmyPlan { entries: { id: string; count: number }[]; }
 
+export interface ClanChallenge {
+  slot: number;
+  title: string;
+  description: string | null;
+  points: number | null;
+  active: boolean;
+  progress: string | null;
+  recommended: boolean;
+  reason: string;
+  /** Base64-encoded PNG, without a data URL prefix. */
+  icon: string | null;
+}
+
+export interface ClanGamesReport {
+  readAt: number;
+  remainingMinutes: number | null;
+  personal: number | null;
+  personalGoal: number | null;
+  clan: number | null;
+  clanGoal: number | null;
+  tasks: ClanChallenge[];
+  note: string;
+}
+
 export interface LootFilter {
   adaptToStorage: boolean;
   enabled: boolean;
@@ -141,6 +165,7 @@ import type { EvidenceApi } from "./pages/evidence";
 export interface EngineApi extends EvidenceApi {
   buildInfo(): Promise<BuildInfo>;
   history(): Promise<MetricsSnapshot[]>;
+  readClanGames(): Promise<ClanGamesReport>;
   readonly mode: "tauri" | "mock";
   devices(): Promise<DeviceItem[]>;
   nodes(): Promise<string[]>;

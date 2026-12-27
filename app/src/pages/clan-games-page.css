@@ -1,0 +1,71 @@
+.clan-games {
+  --clan-line: var(--md-sys-color-outline-variant);
+  --clan-muted: var(--md-sys-color-on-surface-variant);
+  --clan-accent: var(--md-sys-color-primary);
+  --clan-gap: clamp(10px, 1.8vh, 18px);
+  gap: var(--clan-gap); font-size: 13px; font-variant-numeric: tabular-nums; line-height: 1.5;
+}
+.clan-games :is(h2,h3,p,ul) { margin: 0; }
+.clan-games :is(h2,h3,strong) { font-weight: 500; }
+.clan-games h2 { font-size: 17px; }
+.clan-games h3 { font-size: 15px; }
+.clan-games p, .clan-games small, .clan-toolbar > span { font-size: 12px; color: var(--clan-muted); }
+.clan-toolbar, .clan-board-heading { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.clan-toolbar > p { margin-right: auto; }
+.clan-toolbar > :is(span, md-filled-button) { flex: none; }
+.clan-toolbar md-filled-button { min-width: 120px; }
+.clan-notice { color: var(--clan-muted); overflow-wrap: anywhere; }
+.clan-notice:empty { display: none; }
+.clan-notice.is-error { color: var(--md-sys-color-error); }
+.clan-empty { display: grid; justify-items: center; gap: 8px; text-align: center; padding: 38px 16px; }
+.clan-empty md-icon { --md-icon-size: 34px; color: var(--clan-accent); }
+.clan-content { display: grid; gap: calc(var(--clan-gap) + 4px); }
+.clan-summary {
+  display: grid; grid-template-columns: .85fr 1fr 1fr; padding-block: var(--clan-gap);
+}
+.clan-summary > div { display: grid; align-content: center; gap: 6px; padding-inline: clamp(14px, 2vw, 24px); }
+.clan-summary > div + div { border-left: 1px solid var(--clan-line); }
+.clan-caption { display: flex; gap: 6px; align-items: center; color: var(--clan-muted); }
+.clan-caption > span { margin-left: auto; font-size: 12px; }
+.clan-caption md-icon { --md-icon-size: 17px; }
+.clan-summary strong { font-size: clamp(19px, 2.1vw, 24px); }
+.clan-summary small { font-weight: 400; font-size: 14px; }
+.clan-summary > :first-child strong { color: var(--clan-accent); }
+.clan-track { background: var(--md-sys-color-surface-container-highest); border-radius: 6px; }
+.clan-track > span { display: block; height: 5px; background: var(--clan-accent); border-radius: inherit; }
+.clan-summary > :last-child .clan-track > span { background: var(--md-sys-color-tertiary); }
+.clan-board { display: grid; gap: 10px; }
+.clan-board ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 0; list-style: none; }
+.clan-task {
+  display: grid; gap: 12px; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  border-radius: 12px; padding: 12px 14px; border: 1px solid transparent;
+  background: var(--md-sys-color-surface-container); overflow-wrap: anywhere;
+}
+.clan-task.is-pinned {
+  grid-column: 1 / -1;
+  background: color-mix(in srgb, var(--clan-accent) 7%, var(--md-sys-color-surface-container));
+  border-color: color-mix(in srgb, var(--clan-accent) 55%, var(--clan-line));
+}
+.clan-icon {
+  display: grid; place-items: center; width: 42px; aspect-ratio: 1; border-radius: 10px;
+  color: var(--clan-muted); background: var(--md-sys-color-surface-container-highest); font-weight: 500; overflow: hidden;
+}
+.clan-icon img { width: 100%; height: 100%; object-fit: contain; }
+.clan-tag {
+  display: inline-block; margin-right: 8px; padding: 2px 7px; border-radius: 6px; font-size: 12px; vertical-align: 1px;
+  background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container);
+}
+.clan-task p { margin-top: 3px; }
+.clan-task .clan-reason, .is-pinned .clan-points strong { color: var(--clan-accent); }
+.clan-points { display: grid; text-align: right; gap: 2px; }
+.clan-points strong { font-size: 16px; }
+.clan-points span { font-size: 12px; color: var(--clan-muted); }
+@media (max-height: 680px), (max-width: 1000px) {
+  .clan-games { --clan-gap: 8px; }
+  .clan-task { gap: 9px; padding: 6px 10px; }
+  .clan-task p { margin-top: 1px; }
+  .clan-icon { width: 36px; }
+  .clan-summary > div { gap: 4px; }
+  .clan-board { gap: 6px; }
+  .clan-board ul { gap: 6px 8px; }
+}

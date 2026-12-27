@@ -1057,6 +1057,20 @@ fn finish_task(inner: &mut Inner) {
 }
 
 #[tauri::command]
+async fn read_clan_games(state: State<'_, AppState>) -> Result<maacoc_engine::clan_games::Report, String> {
+    state
+        .request(|inner| {
+            let runner = inner.ready()?;
+            if runner.running() || inner.phase != Phase::Ready {
+                return Err("请等待设备就绪后再读取竞赛".into());
+            }
+            let png = runner.screencap_png().map_err(|e| e.to_string())?;
+            maacoc_engine::clan_games::read(&png, true).map_err(|e| e.to_string())
+        })
+        .await
+}
+
+#[tauri::command]
 async fn frame(state: State<'_, AppState>) -> Result<Option<Frame>, String> {
     state
         .request(|inner| {
@@ -1141,6 +1155,7 @@ pub fn run() {
             devices,
             nodes,
             recognized_cards,
+            read_clan_games,
             analyze_battle,
             army_cards,
             apply_army,
