@@ -3,6 +3,7 @@ import { eventLabel, eventValue, formatUptime } from "../api";
 import { el } from "../dom";
 import { DevicePreview } from "../device-preview";
 import { BattlePanel, placementSummary, runStage, strategyLabel } from "../battle-panel";
+import { clanRunSummary } from "../clan-games";
 import "./run-page.css";
 
 interface RunPageState {
@@ -31,6 +32,8 @@ export class RunPage {
   private readonly fab = el("md-filled-button", { id: "fab" });
   private readonly actionLabel = el("span", { text: "开始刷资源" });
   private readonly overview = el("div", { class: "run-overview" });
+  private readonly clan = el("div", { class: "run-clan", role: "status" });
+  private readonly clanMessage = el("span");
   private readonly battles = el("span");
   private readonly income = el("div", { class: "run-income" });
   private incomeKey = "";
@@ -60,6 +63,7 @@ export class RunPage {
     const overviewTop = el("div", { class: "run-overview-heading" });
     overviewTop.append(this.battles, this.duration);
     this.overview.append(this.stageLabel, overviewTop);
+    this.clan.append(el("strong", { text: "竞赛" }), this.clanMessage);
     this.logs.addEventListener("toggle", () => { this.lastEvent = undefined; if (this.state) this.renderTimeline(this.state); });
 
     this.element = this.build();
@@ -99,6 +103,9 @@ export class RunPage {
     const filter = !lootFilter.enabled ? "不筛选收益" : stopWhenFull && lootFilter.adaptToStorage ? "按余量筛选" : "收益筛选已开启";
     this.policy.textContent = `${stopWhenFull ? "三项全满后停止" : "满仓停止未开启"} · ${filter}`;
     this.overview.classList.toggle("is-running", running);
+    const clan = clanRunSummary(state.status, state.settings.autoClanGames);
+    this.clan.hidden = !clan;
+    if (this.clanMessage.textContent !== clan) this.clanMessage.textContent = this.clanMessage.title = clan;
     this.resolution.textContent = connected ? state.status.panel.split(" · ")[1] ?? "" : "";
     this.resolution.title = state.status.panel;
     this.resetSize.toggleAttribute("disabled", phase !== "ready" || pending || state.sizeBusy || !!state.status.connectionFailures);
@@ -179,7 +186,7 @@ export class RunPage {
 
     const right = el("div", { class: "run-right card bordered" });
     const summary = el("div", { class: "status-card" });
-    summary.append(this.placement, this.resources, this.loot, this.income);
+    summary.append(this.clan, this.placement, this.resources, this.loot, this.income);
     right.append(this.overview, summary);
     grid.append(left, right, this.logs);
     return grid;

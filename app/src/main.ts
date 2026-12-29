@@ -34,7 +34,7 @@ const stateLabels: Record<Phase, string> = {
   error: "出错",
 };
 
-const idle: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "" };
+const idle: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "", clanGamesStatus: null };
 
 const state = {
   page: "run" as "run" | "stats" | "settings" | "army" | "clan",
@@ -176,7 +176,7 @@ const clanPage = new ClanGamesPage(async () => {
     state.readingClans = false;
     render();
   }
-});
+}, enabled => persist({ autoClanGames: enabled }));
 const statsPage = new StatsPage();
 const settingsPage = new SettingsPage(persist, {
   refreshDevices, changeScreenSize,
@@ -408,7 +408,7 @@ function render() {
   renderConnection();
   // Invalidate any snapshot, even on another tab, if the device disconnects.
   clanPage.update(state.status, state.settings.preferredDevice,
-    linking || sizeBusy || !!armyAction || !!state.runAction || !!state.pollError);
+    linking || sizeBusy || !!armyAction || !!state.runAction || !!state.pollError, state.settings.autoClanGames);
 
   if (probing) probeLayout();
   if (state.page === "run") {

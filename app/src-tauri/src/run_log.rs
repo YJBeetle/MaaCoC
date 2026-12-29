@@ -96,6 +96,8 @@ fn is_milestone(node: &str) -> bool {
         node,
         "Launch"
             | "AttackStartAgain"
+            | "ClanGamesCheck"
+            | "ClanGamesAccept"
             | "ReturnHome"
             | "StarBonusClaim"
             | "ConnectionLostRetry"

@@ -58,6 +58,12 @@
 .run-overview > strong { font-size: clamp(17px, 1.7vw, 22px); font-weight: 500; }
 .run-overview.is-running > strong { color: var(--md-sys-color-primary); }
 .run-grid .status-card { min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.run-clan:not([hidden]) {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center;
+  padding: 7px var(--run-inset); border-bottom: 1px solid var(--run-line); color: var(--run-muted); font-size: 12px;
+}
+.run-clan strong { color: var(--md-sys-color-primary); font-weight: 500; }
+.run-clan span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run-placement:not([hidden]) {
   display: grid; gap: 3px; padding: var(--run-gap) var(--run-inset);
   border-bottom: 1px solid var(--run-line); color: var(--run-muted); font-size: 12px; line-height: 1.5;

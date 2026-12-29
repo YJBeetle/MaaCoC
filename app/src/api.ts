@@ -13,8 +13,8 @@ export interface ClanChallenge {
   progress: string | null;
   recommended: boolean;
   reason: string;
-  /** Base64-encoded PNG, without a data URL prefix. */
-  icon: string | null;
+  /** Base64 PNG for manual captures. Automatic updates omit these images. */
+  icon?: string | null;
 }
 
 export interface ClanGamesReport {
@@ -26,6 +26,12 @@ export interface ClanGamesReport {
   clanGoal: number | null;
   tasks: ClanChallenge[];
   note: string;
+}
+
+export interface ClanGamesStatus {
+  message: string;
+  updatedAt: number;
+  report: ClanGamesReport | null;
 }
 
 export interface LootFilter {
@@ -99,6 +105,7 @@ export interface RecognizedCard {
 }
 
 export interface Status {
+  clanGamesStatus: ClanGamesStatus | null;
   recognizedCards?: RecognizedCard[];
   cardAdvice?: { strategy: Strategy; reason: string } | null;
   cardsReadAt?: number | null;
@@ -145,6 +152,7 @@ export interface Settings {
   entry: string;
   preferredDevice: string | null;
   autoStart: boolean;
+  autoClanGames: boolean;
   frameIntervalMs: number;
   showMisses: boolean;
   overlayHits: boolean;
@@ -210,6 +218,7 @@ export const DEFAULT_SETTINGS: Settings = {
   entry: "Main",
   preferredDevice: null,
   autoStart: false,
+  autoClanGames: false,
   frameIntervalMs: 1000,
   showMisses: false,
   overlayHits: false,

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { ClanChallenge, ClanGamesReport } from "../src/api.ts";
-import { ClanReader, clanProgress, clanTasks, clanTime } from "../src/clan-games.ts";
+import { DEFAULT_SETTINGS, type ClanChallenge, type ClanGamesReport } from "../src/api.ts";
+import { ClanReader, clanProgress, clanRunSummary, clanTasks, clanTime } from "../src/clan-games.ts";
+import { mergeSettings } from "../src/session.ts";
 
 const task: ClanChallenge = {
   slot: 1, title: "摧毁箭塔", description: null, points: 200, active: false, progress: null,
@@ -90,4 +91,99 @@ test("切换设备、重新连接或启动挂机后不再接收上次读取的�
     await pending;
     assert.equal(reader.report?.personal, 9400);
   }
+});
+
+test("竞赛默认关闭，开启只修改竞赛开关，离线可设置，保存时互斥且不会主动读取", async () => {
+  const reader = new ClanReader();
+  assert.equal(DEFAULT_SETTINGS.autoClanGames, false);
+  reader.update({ phase: "idle" }, null, false, false);
+  const writes: boolean[] = [];
+  await reader.changeAuto(true, async enabled => {
+    writes.push(enabled);
+    assert.equal(reader.saving, true);
+    assert.equal(reader.toggleLocked, true);
+    await reader.changeAuto(true, async () => assert.fail("重复写入"));
+    reader.update({ phase: "ready" }, "A", false, false);
+    await reader.read(async () => assert.fail("保存时手读"));
+    const next = mergeSettings(DEFAULT_SETTINGS, { autoClanGames: enabled });
+    assert.deepEqual(next, { ...DEFAULT_SETTINGS, autoClanGames: true });
+    reader.update({ phase: "ready" }, "A", false, next.autoClanGames);
+  });
+  assert.deepEqual(writes, [true]);
+  assert.equal(reader.enabled, true);
+  assert.equal(reader.saving, null);
+  assert.equal(reader.report, null);
+  await assert.rejects(reader.changeAuto(false, async () => { throw new Error("设置写入失败"); }), /设置写入失败/);
+  assert.equal(reader.enabled, true);
+  assert.equal(reader.toggleLocked, false);
+});
+
+test("挂机、配卡、连接、重试和读取竞赛期间均不能切换自动推进", async () => {
+  const reader = new ClanReader();
+  const change = () => reader.changeAuto(true, async () => assert.fail("操作冲突"));
+  for (const status of [{ phase: "connecting" }, { phase: "running", taskKind: "readArmy" },
+    { phase: "running", taskKind: "farming" }, { phase: "ready", connectionFailures: 1 }] as const) {
+    reader.update(status, "A", false);
+    await change();
+  }
+  reader.update({ phase: "ready" }, "A", true);
+  await change();
+  reader.update({ phase: "ready" }, "A", false);
+  await reader.read(async () => { await change(); return report; });
+  assert.equal(reader.toggleLocked, false);
+});
+
+test("自动进度更新复用同名任务图标，换位不串图，重复轮询不重建列表", async () => {
+  const reader = new ClanReader();
+  reader.update({ phase: "ready" }, "A", false, true);
+  await reader.read(async () => ({ ...report, tasks: [{ ...task, icon: "tower" }] }));
+  const active = { ...task, slot: 2, active: true, progress: "1/5" };
+  const auto = { ...report, readAt: 11_000, tasks: [{ ...task, title: "摧毁兵营" }, active] };
+  const status = { phase: "running", taskKind: "farming",
+    clanGamesStatus: { updatedAt: 12_000, message: "已接取挑战", report: auto } } as const;
+  reader.update(status, "A", false, true);
+  assert.equal(reader.advancing, true);
+  assert.equal(reader.fromAutomation, true);
+  assert.equal(reader.report?.tasks[0].icon, null);
+  assert.equal(reader.report?.tasks[1].icon, "tower");
+  assert.equal(reader.report?.tasks[1].progress, "1/5");
+  assert.equal(active.icon, null);
+  const first = reader.report;
+  reader.update(structuredClone(status), "A", false, true);
+  assert.equal(reader.report, first);
+  reader.update({ ...status, clanGamesStatus: { updatedAt: 13_000, message: "下次回营检查", report: null } }, "A", false, true);
+  assert.equal(reader.report, first);
+  reader.update(status, "A", false, true);
+  assert.equal(reader.automatic?.message, "下次回营检查");
+  reader.update({ ...status, phase: "idle" }, "A", false, true);
+  assert.equal(reader.automatic, null);
+  assert.equal(reader.report, null);
+  reader.update(status, "B", false, true);
+  assert.equal(reader.report?.tasks[1].icon, null);
+});
+
+test("自动推进结束后可以手读，旧的自动报告不会覆盖较新的手读结果", async () => {
+  const reader = new ClanReader();
+  const clanGamesStatus = { message: "检查完成", updatedAt: 20_000, report };
+  reader.update({ phase: "running", clanGamesStatus }, "A", false, true);
+  await reader.read(async () => assert.fail("挂机时手读"));
+  assert.equal(reader.report, report);
+  reader.update({ phase: "ready", clanGamesStatus }, "A", false, true);
+  const fresh = { ...report, readAt: 22_000, personal: 7400 };
+  await reader.read(async () => fresh);
+  reader.update({ phase: "ready", clanGamesStatus: { ...clanGamesStatus, updatedAt: 23_000 } }, "A", false, true);
+  assert.equal(reader.report, fresh);
+  assert.equal(reader.fromAutomation, false);
+  reader.update({ phase: "ready" }, "B", false, true);
+  assert.equal(reader.report, null);
+});
+
+test("挂机摘要仅在开启时显示，切换配卡和断线时不误报上次竞赛状态", () => {
+  const running = { phase: "running", clanGamesStatus: { message: "已接取摧毁兵营", updatedAt: 10_000, report } } as const;
+  assert.equal(clanRunSummary(running, false), "");
+  assert.equal(clanRunSummary(running, true), "已接取摧毁兵营");
+  assert.equal(clanRunSummary({ ...running, taskKind: "applyArmy" }, true), "");
+  assert.equal(clanRunSummary({ ...running, phase: "ready" }, true), "挂机时自动推进");
+  assert.equal(clanRunSummary({ ...running, connectionFailures: 1 }, true), "等待设备恢复连接");
+  assert.equal(clanRunSummary({ ...running, clanGamesStatus: null }, true), "回营后自动检查挑战");
 });

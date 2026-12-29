@@ -74,6 +74,10 @@ cargo run --bin maacoc-engine -- regress
 
 ### 部落竞赛离线回放
 
+运行 `cargo test -p maacoc-engine --lib clan_auto`，用原生任务引擎和模拟控制器回放村庄、任务列表、详情和进度页。测试按点击与滑动切换截图，检查操作位置和重复截图次数。它不会访问 ADB，也无法证明服务器已接取任务或战斗后进度增长。
+
+命令行挂机可给 `run` 加 `--auto-clan-games`。该选项会在真机上实际接取挑战。手动 `clan-games` 命令始终只读。
+
 运行 `cargo run --bin maacoc-engine -- clan-games tests/fixtures/clan-games/top.png` 查看当前屏的任务与推荐。另两帧 `bottom.png` 和 `active.png` 分别覆盖滚动后的列表和进行中的任务。测试样本已遮去玩家及部落信息。任务表与图标特征的更新步骤见[导出说明](../scripts/clan-games/README.md)。
 
 ### 更新识别素材

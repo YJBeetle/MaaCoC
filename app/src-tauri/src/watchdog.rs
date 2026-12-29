@@ -20,6 +20,7 @@ enum Stage {
     #[default]
     Starting,
     Village,
+    ClanGames,
     Search,
     Battle,
     Return,
@@ -60,6 +61,9 @@ impl Watchdog {
         let next = match node {
             "StorageFullStop" | "LootSkipLimit" => Done,
             "AttackStart" => Village,
+            // Only the first successful action advances the clock. Reopening
+            // or rescanning the same challenge must not hide a stalled loop.
+            n if n.starts_with("ClanGames") => ClanGames,
             "FindMatch" | "AttackStartAgain" | "FindNext" | "LootSkip" => Search,
             "BattleReady" | "SpreadZoom" | "Deploy" | "WaitingEndLoop" => Battle,
             n if n.starts_with("Tactic") => Battle,
@@ -330,6 +334,25 @@ mod tests {
             }
             assert_eq!(self.step(10, node), Some(Change::Warn));
             assert!(self.guard.warning().is_some());
+        }
+    }
+
+    #[test]
+    fn clan_games_advance_once_per_round_and_never_stop_a_normal_search() {
+        let mut sim = Simulation::start("AttackStart");
+        for _ in 0..2 {
+            sim.stalled("StorageContinue");
+            assert_eq!(sim.step(1, "ClanGamesOpen"), Some(Change::Recovered));
+            for _ in 0..5 {
+                assert_eq!(sim.step(10, "ClanGamesCheck"), None);
+                assert_eq!(sim.step(10, "ClanGamesOpen"), None);
+            }
+            assert_eq!(sim.step(10, "ClanGamesClose"), None);
+            assert_eq!(sim.step(10, "ClanGamesResume"), Some(Change::Warn));
+            assert_eq!(sim.step(1, "FindMatch"), Some(Change::Recovered));
+            for node in ["BattleReady", "ReturnHome", "AttackStart"] {
+                assert_eq!(sim.step(1, node), None);
+            }
         }
     }
 

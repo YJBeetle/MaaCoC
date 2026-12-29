@@ -9,12 +9,15 @@
 .clan-games :is(h2,h3,strong) { font-weight: 500; }
 .clan-games h2 { font-size: 17px; }
 .clan-games h3 { font-size: 15px; }
-.clan-games p, .clan-games small, .clan-toolbar > span { font-size: 12px; color: var(--clan-muted); }
+.clan-games p, .clan-games small, .clan-auto-title span { font-size: 12px; color: var(--clan-muted); }
 .clan-toolbar, .clan-board-heading { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
-.clan-toolbar > p { margin-right: auto; }
-.clan-toolbar > :is(span, md-filled-button) { flex: none; }
-.clan-toolbar md-filled-button { min-width: 120px; }
-.clan-notice { color: var(--clan-muted); overflow-wrap: anywhere; }
+.clan-auto { margin-right: auto; min-width: 0; }
+.clan-auto-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; }
+.clan-auto-title .is-enabled { color: var(--clan-accent); }
+.clan-toolbar > :is(md-switch, md-outlined-button), .clan-manual { flex: none; }
+.clan-toolbar md-outlined-button { min-width: 120px; }
+.clan-manual { text-align: right; }
+.clan-notice, .clan-note, .clan-empty { color: var(--clan-muted); overflow-wrap: anywhere; }
 .clan-notice:empty { display: none; }
 .clan-notice.is-error { color: var(--md-sys-color-error); }
 .clan-empty { display: grid; justify-items: center; gap: 8px; text-align: center; padding: 38px 16px; }

@@ -75,6 +75,16 @@ const SCRIPT: Array<Partial<NodeEvent> & { at: number; node: string; kind: strin
 export function createMockApi(): EngineApi {
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let clanReads = 0;
+  const clanMode = new URLSearchParams(location.search).get("clan");
+  settings.autoClanGames = new URLSearchParams(location.search).get("autoClanGames") === "1";
+  function sampleClanStatus(): Status["clanGamesStatus"] {
+    if (!settings.autoClanGames) return null;
+    if (clanMode === "error") return { message: "未能读取挑战，下次回营重试", updatedAt: Date.now(), report: null };
+    const report = sampleClanGames(clanMode ?? "active");
+    const active = report.tasks.find(task => task.active);
+    const message = active ? `正在挑战 · ${active.title} ${active.progress}` : "已检查挑战列表，等待确认";
+    return { message, updatedAt: Date.now(), report };
+  }
   const side = new URLSearchParams(location.search).get("placement");
   if (side === "left" || side === "right" || side === "fallback") settings.strategy = "smart-spread";
   function samplePlacement(): Status["placement"] {
@@ -85,7 +95,7 @@ export function createMockApi(): EngineApi {
       : { side: "right", warehouses: 5, points: [[1060, 230], [1130, 310], [1060, 390]], reason: "右侧有 3 座仓库靠近可投放位置" };
   }
   if (new URLSearchParams(location.search).get("army") === "sample") settings.army = structuredClone(sampleArmy);
-  let status: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "" };
+  let status: Status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "", clanGamesStatus: null };
   if (new URLSearchParams(location.search).get("cards") === "sample") {
     status.cardsReadAt = Date.now();
     status.cardAdvice = { strategy: "units-first", reason: "先出兵，再用增益法术支援" };
@@ -159,7 +169,7 @@ export function createMockApi(): EngineApi {
       return [{ label: "模拟设备", address: "preview" }];
     },
     async readClanGames() {
-      const mode = new URLSearchParams(location.search).get("clan");
+      const mode = clanMode;
       clanReads++;
       if (mode === "wrong") throw new Error("未找到完整的挑战卡片，请打开「部落竞赛 → 挑战」并关闭遮挡窗口");
       if (mode === "error" || (mode === "retry" && clanReads === 2)) throw new Error("截图超时");
@@ -201,13 +211,14 @@ export function createMockApi(): EngineApi {
         phase: settings.autoStart ? "running" : "ready",
         armyReadComplete: false,
         placement: settings.autoStart ? samplePlacement() : null,
+        clanGamesStatus: settings.autoStart ? sampleClanStatus() : null,
         detail: "界面预览 · 模拟设备",
         panel: "物理 1080×2400 · 当前 1080×1920",
       };
       return status;
     },
     async disconnect() {
-      status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "" };
+      status = { phase: "idle", detail: "", battles: 0, uptimeMs: 0, currentNode: "", panel: "", clanGamesStatus: null };
       cursor = 0;
       clock = 0;
       return status;
@@ -219,7 +230,8 @@ export function createMockApi(): EngineApi {
       // Exercise feedback during a slow native command without touching a phone.
       if (new URLSearchParams(location.search).get("slowRun") === "1") await new Promise(resolve => setTimeout(resolve, 8000));
       if (new URLSearchParams(location.search).get("startError") === "1") throw new Error("模拟启动失败，请重试");
-      status = { ...status, phase: "running", taskKind: "farming", armyReadComplete: false, placement: samplePlacement() };
+      status = { ...status, phase: "running", taskKind: "farming", armyReadComplete: false, placement: samplePlacement(),
+        clanGamesStatus: sampleClanStatus() };
       cursor = 0;
       clock = 0;
       return status;

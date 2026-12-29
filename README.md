@@ -28,7 +28,9 @@ By default, farming stops once gold, elixir and dark elixir are all confirmed fu
 
 Use **配卡 → 方案** to save a preset and **配卡 → 分享** to copy or preview a shared plan. Importing updates the local draft. Only **应用到手机** changes the army on the device.
 
-In builds from the current source, open Clan Games → Challenges on your phone, then choose **竞赛 → 读取竞赛**. MaaCoC reads the visible challenges and highlights a high-scoring one you can complete through regular Home Village attacks. You choose the challenge in the game. This feature is not included in v0.1.0.
+In builds from the current source, turn on **竞赛 → 挂机时自动推进** before starting a farming run to check Clan Games between attacks. MaaCoC keeps your army and tactics, tracks an active challenge, and can accept a free cumulative Home Village challenge when the board and Start button are recognized. The option is off by default. It never spends gems or discards challenges.
+
+For a read-only recommendation, open Clan Games → Challenges on your phone and select **竞赛 → 读取竞赛** while idle. Clan Games support is not included in v0.1.0.
 
 <details>
 <summary>Build from source</summary>

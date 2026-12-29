@@ -32,6 +32,7 @@ pub struct Settings {
     #[serde(deserialize_with = "deserialize_preferred_device")]
     pub preferred_device: Option<String>,
     pub auto_start: bool,
+    pub auto_clan_games: bool,
     pub frame_interval_ms: u64,
     pub show_misses: bool,
     pub overlay_hits: bool,
@@ -66,6 +67,7 @@ impl Default for Settings {
             entry: "Main".into(),
             preferred_device: None,
             auto_start: false,
+            auto_clan_games: false,
             frame_interval_ms: 1000,
             show_misses: false,
             overlay_hits: false,
@@ -95,6 +97,7 @@ pub enum Phase {
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub task_kind: Option<TaskKind>,
+    pub clan_games_status: Option<maacoc_engine::clan_auto::Status>,
     pub army_read_complete: bool,
     pub connection_failures: u8,
     pub metrics: metrics::MetricsSnapshot,
@@ -440,9 +443,19 @@ async fn save_settings<R: Runtime>(
     state.request(move |inner| persist_settings(inner, &app, next)).await
 }
 
-fn persist_settings<R: Runtime>(inner: &mut Inner, app: &AppHandle<R>, next: Settings) -> Result<Settings, String> {
+fn validate_task_settings(inner: &Inner, next: &Settings) -> Result<(), String> {
+    // The task captures this switch when posted. Check on the device worker
+    // so a racing settings save cannot hide an active automatic challenge.
+    if inner.task == Some(TaskKind::Farming) && next.auto_clan_games != inner.settings.auto_clan_games {
+        return Err("请先停止挂机，再更改自动推进部落竞赛".into());
+    }
     next.loot_filter.validate().map_err(|e| e.to_string())?;
     next.tactics.validate().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn persist_settings<R: Runtime>(inner: &mut Inner, app: &AppHandle<R>, next: Settings) -> Result<Settings, String> {
+    validate_task_settings(inner, &next)?;
     if !next.army.entries.is_empty() || next.saved_plans != inner.settings.saved_plans {
         let cards = read_army_cards(app)?;
         if !next.army.entries.is_empty() {
@@ -642,6 +655,7 @@ async fn connect<R: Runtime>(app: AppHandle<R>, state: State<'_, AppState>) -> R
 
 fn begin(inner: &mut Inner) -> Result<(), String> {
     start_task(inner, TaskKind::Farming, |runner, settings| {
+        runner.set_auto_clan_games(settings.auto_clan_games);
         runner.start_farming_with_tactics(
             &settings.entry,
             settings.strategy,
@@ -829,6 +843,13 @@ fn status_of(inner: &Inner) -> Status {
         battles: metrics.battles,
         metrics,
         task_kind: inner.task,
+        // Retain the last automatic check after stop. A manual read is
+        // returned directly to its caller and never populates this field.
+        clan_games_status: if inner.settings.auto_clan_games {
+            inner.runner.as_ref().and_then(Runner::clan_games_status)
+        } else {
+            None
+        },
         army_read_complete: inner.pending_army.is_some(),
         connection_failures: inner.connection_failures,
         watchdog_warning: if inner.task == Some(TaskKind::Farming) {
@@ -1477,12 +1498,46 @@ mod tests {
     }
 
     #[test]
+    fn clan_games_switch_is_frozen_only_while_farming() {
+        for enabled in [false, true] {
+            let mut inner = Inner::new(
+                Settings {
+                    auto_clan_games: enabled,
+                    ..Default::default()
+                },
+                String::new(),
+            );
+            let mut next = inner.settings.clone();
+            next.record_frames = true;
+            inner.started(TaskKind::Farming);
+            validate_task_settings(&inner, &next).unwrap();
+            next.auto_clan_games = !enabled;
+            assert!(validate_task_settings(&inner, &next).unwrap_err().contains("竞赛"));
+            inner.ended();
+            validate_task_settings(&inner, &next).unwrap();
+        }
+    }
+
+    #[test]
+    fn clan_games_status_is_empty_without_an_automatic_check() {
+        let mut inner = Inner::new(Settings::default(), String::new());
+        assert_eq!(
+            serde_json::to_value(status_of(&inner)).unwrap().get("clanGamesStatus"),
+            Some(&serde_json::Value::Null)
+        );
+        inner.settings.auto_clan_games = true;
+        finish_clan_games(&mut inner, Ok(())).unwrap();
+        assert!(status_of(&inner).clan_games_status.is_none());
+    }
+
+    #[test]
     fn settings_defaults_are_conservative() {
         let settings = Settings::default();
         assert_eq!(settings.entry, "Main");
         assert_eq!(settings.strategy, Strategy::SpellsFirst);
         assert_eq!(settings.theme_mode, "system", "外观默认跟随系统，不预设深浅");
         assert!(!settings.auto_start, "打开界面不应自动开始战斗");
+        assert!(!settings.auto_clan_games);
         assert!(!settings.overlay_hits);
         assert!(!settings.record_frames);
     }
@@ -1491,6 +1546,7 @@ mod tests {
     fn settings_round_trip_through_json() {
         let settings = Settings {
             auto_start: true,
+            auto_clan_games: true,
             theme_mode: "dark".into(),
             strategy: Strategy::UnitsFirst,
             ..Default::default()
@@ -1498,6 +1554,7 @@ mod tests {
         let text = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();
         assert!(back.auto_start);
+        assert!(back.auto_clan_games);
         assert_eq!(back.entry, "Main");
         assert_eq!(back.theme_mode, "dark");
         assert_eq!(back.strategy, Strategy::UnitsFirst);
@@ -1531,6 +1588,7 @@ mod tests {
     fn older_settings_files_still_load_with_defaults() {
         let back: Settings = serde_json::from_str(r#"{"entry":"Main"}"#).unwrap();
         assert_eq!(back.theme_mode, "system");
+        assert!(!back.auto_clan_games);
         assert!(!back.show_misses);
         assert!(back.saved_plans.is_empty());
         assert_eq!(back.strategy, Strategy::SpellsFirst);
@@ -1563,6 +1621,7 @@ mod tests {
             keys,
             [
                 "army",
+                "autoClanGames",
                 "autoStart",
                 "entry",
                 "frameIntervalMs",

@@ -56,20 +56,32 @@ function taskRow(task: ClanChallenge, pinned: boolean) {
   return row;
 }
 
-/** Rendering and navigating the tab only use the last local snapshot. */
+/** Rendering and navigating the tab never issue a phone command. */
 export class ClanGamesPage {
   readonly element = el("div", { class: "clan-games column" });
   private readonly reader = new ClanReader();
-  private readonly read = el("md-filled-button", { id: "read-clan-games" });
+  private readonly auto = el("md-switch", { id: "auto-clan-games", "aria-label": "挂机时自动推进",
+    "aria-describedby": "clan-auto-hint" }) as HTMLElement & { selected: boolean };
+  private readonly hint = el("span", { id: "clan-auto-hint" });
+  private readonly read = el("md-outlined-button", { id: "read-clan-games" });
   private readonly label = el("span");
-  private readonly stamp = el("span");
   private readonly notice = el("div", { class: "clan-notice", role: "status" });
   private readonly body = el("div", { class: "clan-content" });
   private rendered: ClanGamesReport | null = null;
   private key = "";
 
-  constructor(request: () => Promise<ClanGamesReport>) {
+  constructor(request: () => Promise<ClanGamesReport>, persist: (enabled: boolean) => Promise<void>) {
     const toolbar = el("div", { class: "clan-toolbar" });
+    const automatic = el("div", { class: "clan-auto" });
+    const title = el("div", { class: "clan-auto-title" });
+    title.append(el("h3", { text: "挂机时自动推进" }), this.hint);
+    automatic.append(title, el("p", { text: "沿用配兵、收益筛选和满仓设置。不花宝石，不放弃未过期挑战。" }));
+    this.auto.addEventListener("change", async () => {
+      const pending = this.reader.changeAuto(this.auto.selected, persist);
+      this.render();
+      await pending;
+      this.render();
+    });
     this.read.append(el("md-icon", { slot: "icon", text: "document_scanner", "aria-hidden": "true" }), this.label);
     this.read.addEventListener("click", async () => {
       const pending = this.reader.read(request);
@@ -77,7 +89,10 @@ export class ClanGamesPage {
       await pending;
       this.render();
     });
-    toolbar.append(el("p", { text: "读取时临时切换到 1080×1920，读完恢复。不接取或刷新挑战，不消耗宝石。" }), this.stamp, this.read);
+    const manual = el("div", { class: "clan-manual" });
+    manual.append(el("p", { text: "手动读取不接取或刷新挑战" }),
+      el("p", { text: "临时切换到 1080×1920，读完恢复" }));
+    toolbar.append(this.auto, automatic, manual, this.read);
     this.element.append(toolbar, this.notice, this.body);
   }
 
@@ -86,27 +101,41 @@ export class ClanGamesPage {
   }
 
   render() {
-    const { report, block, reading, error } = this.reader;
+    const { report, block, reading, error, enabled, saving, advancing, automatic, fromAutomation, toggleLocked } = this.reader;
     const clock = report && clanTime(report, Date.now());
-    const key = JSON.stringify([block, reading, error, clock?.label]);
+    const selected = saving ?? enabled;
+    if (this.auto.selected !== selected) this.auto.selected = selected;
+    const message = advancing ? automatic?.message || "回到村庄后会自动查看挑战。" : "";
+    const current = fromAutomation && automatic?.report?.readAt === report?.readAt;
+    const key = JSON.stringify([block, reading, error, clock?.label, selected, saving, toggleLocked, advancing, message, fromAutomation, current]);
     if (this.rendered === report && this.key === key) return;
     this.rendered = report;
     this.key = key;
-    this.read.toggleAttribute("disabled", reading || !!block);
+    this.auto.toggleAttribute("disabled", toggleLocked);
+    this.hint.textContent = saving !== null ? "正在保存…"
+      : advancing ? "挂机中 · 回营检查挑战"
+      : enabled ? "在「挂机」点「开始刷资源」，无需先读取"
+      : "开启后回营接取，完成后再接";
+    this.hint.classList.toggle("is-enabled", selected);
+    this.read.toggleAttribute("disabled", reading || !!block || saving !== null);
+    this.read.title = block || "仅识别手机当前显示的挑战";
     this.read.setAttribute("aria-busy", String(reading));
     this.label.textContent = reading ? "正在读取…" : "读取竞赛";
-    this.stamp.textContent = report ? "读取于 " + time.format(report.readAt) : "";
+    const unavailable = advancing ? "" : block;
     const retry = error.replace(/[。.]$/, "") + (error.includes("挑战") ? "。" : "。请保持「部落竞赛 → 挑战」页打开后重试。");
-    this.notice.classList.toggle("is-error", !!error);
-    this.notice.textContent = report && error ? retry + "下方保留上次读取结果。"
-      : report && block ? block + "，下方为上次读取结果。"
+    this.notice.classList.toggle("is-error", !!error && !advancing);
+    this.notice.textContent = report && error && !advancing ? retry + "下方保留上次读取结果。"
+      : report && unavailable ? unavailable + "，下方为上次读取结果。"
       : clock?.expired ? "上次读取的倒计时已结束，请重新读取确认竞赛状态。" : "";
     if (!report || !clock) {
       const empty = el("section", { class: "clan-empty card bordered", role: "status" });
-      const heading = block || (reading ? "正在识别挑战" : error ? "读取竞赛失败" : "尚未读取竞赛");
-      const hint = reading ? "请保持手机停留在「挑战」页。" : error && !block ? retry : guide;
-      empty.append(icon(block ? "phonelink" : error ? "warning_amber" : "emoji_events"),
+      const heading = unavailable || (advancing ? "正在推进部落竞赛" : reading ? "正在识别挑战" : error ? "读取竞赛失败"
+        : enabled ? "已开启自动推进" : "尚未读取竞赛");
+      const hint = message || (reading ? "请保持手机停留在「挑战」页。" : error && !block ? retry
+        : enabled ? "挂机时回营自动接取挑战，完成后再接下一项。" : guide);
+      empty.append(icon(unavailable ? "phonelink" : error && !advancing ? "warning_amber" : "emoji_events"),
         el("h2", { text: heading }), el("p", { text: hint }));
+      if (enabled && !advancing && !reading && !error) empty.append(el("p", { text: guide }));
       this.body.replaceChildren(empty);
       return;
     }
@@ -119,11 +148,12 @@ export class ClanGamesPage {
     summary.append(countdown, metric("个人积分", report.personal, report.personalGoal), metric("部落积分", report.clan, report.clanGoal));
     const section = el("section", { class: "clan-board" });
     const header = el("div", { class: "clan-board-heading" });
-    const stale = clock.expired || !!error || !!block || reading;
-    header.append(el("h2", { text: (stale ? "上次读取" : "本屏挑战") + " · " + report.tasks.length + " 项" }),
-      el("p", { text: "在手机上滑动列表后可重新读取" }));
+    const stale = clock.expired || !!unavailable || reading || (advancing ? !current : !!error);
+    const source = stale ? "上次读取" : fromAutomation ? "挂机读取" : "本屏挑战";
+    header.append(el("h2", { text: source + " · " + report.tasks.length + " 项" }),
+      el("p", { text: "读取于 " + time.format(report.readAt) + (block ? "" : " · 滑动列表后可重新读取") }));
     section.append(header);
-    if (report.note && !stale) section.append(el("p", { class: "clan-note", text: report.note }));
+    if (message || (report.note && !stale)) section.append(el("p", { class: "clan-note", text: message || report.note }));
     if (report.tasks.length) {
       const list = el("ul");
       const { pinned, others } = clanTasks(report, stale);
@@ -132,7 +162,8 @@ export class ClanGamesPage {
       section.append(list);
     } else {
       const empty = el("div", { class: "clan-empty card bordered" });
-      empty.append(el("h3", { text: "未识别到完整的挑战卡片" }), el("p", { text: guide }));
+      empty.append(el("h3", { text: "未识别到完整的挑战卡片" }));
+      if (!advancing) empty.append(el("p", { text: guide }));
       section.append(empty);
     }
     this.body.replaceChildren(summary, section);

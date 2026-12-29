@@ -3,7 +3,7 @@ import test from "node:test";
 import { DEFAULT_SETTINGS, type NodeEvent, type Status } from "../src/api.ts";
 import { adviceLabel, placementSummary, recognizedCardLabel, runStage, strategyLabel } from "../src/battle-panel.ts";
 
-const status: Status = { phase: "running", currentNode: "", detail: "", uptimeMs: 0, battles: 0, panel: "" };
+const status: Status = { phase: "running", currentNode: "", detail: "", uptimeMs: 0, battles: 0, panel: "", clanGamesStatus: null };
 
 test("recovery actions supersede earlier stages, recognition misses do not", () => {
   const events = [
