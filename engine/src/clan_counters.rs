@@ -196,6 +196,38 @@ fn progress(s: &str) -> Option<(u32, u32)> {
     (goal > 0 && value <= goal).then_some((value, goal))
 }
 
+/// Parse only the timer ROI. Never round the remaining seconds up to a minute.
+pub(crate) fn parse_remaining(text: &str) -> Option<u32> {
+    let mut rest = text.trim();
+    let units = if rest.is_ascii() {
+        ["d", "h", "m", "s"]
+    } else {
+        ["天", "小时", "分钟", "秒"]
+    };
+    let mut next = None;
+    let mut minutes = 0;
+    for _ in 0..2 {
+        let n = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if !(1..=2).contains(&n) {
+            return None;
+        }
+        let value: u32 = rest[..n].parse().ok()?;
+        rest = rest[n..].trim_start();
+        let unit = units.iter().position(|u| rest.starts_with(u))?;
+        if next.is_some_and(|expected| unit != expected) || value > [7, 23, 59, 59][unit] {
+            return None;
+        }
+        minutes += value * [1440, 60, 1, 0][unit];
+        rest = rest[units[unit].len()..].trim_start();
+        if rest.is_empty() {
+            // Fail closed on OCR results longer than a week.
+            return (minutes <= 7 * 1440).then_some(minutes);
+        }
+        next = Some(unit + 1);
+    }
+    None
+}
+
 pub fn summary(frame: &[u8]) -> Summary {
     let Some(f) = Frame::new(frame) else {
         return Summary::default();
@@ -266,6 +298,52 @@ pub fn counter(frame: &[u8], rect: [i32; 4], active: bool) -> (Option<u32>, Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remaining_time_requires_a_complete_countdown() {
+        for (text, expected) in [
+            ("2天3小时", 3060),
+            ("11小时16分钟", 676),
+            ("1分钟59秒", 1),
+            ("59秒", 0),
+            ("7天", 10080),
+            ("3小时", 180),
+            ("9分钟", 9),
+            (" 2d 3h ", 3060),
+            ("14h49m", 889),
+            ("1 h 05 m", 65),
+            ("3m 40s", 3),
+            ("0m 45s", 0),
+            ("9s", 0),
+        ] {
+            assert_eq!(parse_remaining(text), Some(expected), "{text}");
+        }
+        for text in [
+            "",
+            "123",
+            "剩余时间：1小时",
+            "3分",
+            "1小时后",
+            "1h 2",
+            "1天3分钟",
+            "3s1m",
+            "1小时2m",
+            "1d2h3m",
+            "2h1h",
+            "60s",
+            "24h",
+            "1h60m",
+            "7天1小时",
+            "99d",
+            "1 2h",
+            "1.5h",
+            "-3s",
+            "O秒",
+            "1h!",
+        ] {
+            assert_eq!(parse_remaining(text), None, "{text}");
+        }
+    }
 
     #[test]
     fn missing_or_invalid_counters_stay_unknown() {

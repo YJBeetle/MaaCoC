@@ -35,7 +35,7 @@ fn usage() {
   snap [输出.png]                 截一帧，报告设备与匹配空间尺寸
   shell <命令...>                 通过 MaaFramework 在设备上执行 adb shell 命令
   load [assets]                  加载资源并列出节点
-  run [--minutes N] [--entry E] [--strategy spells-first|units-first|left-spread|air-probe|smart-spread] [--keep-farming] [--tactics 配置.json] [--loot 配置.json]
+  run [--minutes N] [--entry E] [--strategy spells-first|units-first|left-spread|air-probe|smart-spread] [--keep-farming] [--tactics 配置.json] [--loot 配置.json] [--auto-clan-games]
                                  跑自动战斗循环并打印节点时间轴
   reco <节点> <帧.png> [阈值]     在一张静态帧上试跑该节点的识别
   replay <帧.png或录制目录>      离线逐帧输出战斗识别与策略建议（JSONL）
@@ -274,6 +274,7 @@ fn battle(assets: &Path, args: &[String], preferred: Option<&str>) -> Result<(),
         runner.set_debug_mode(true)?;
     }
     println!("{} 资源就绪，投递任务 {entry}", runner.label);
+    runner.set_auto_clan_games(args.iter().any(|a| a == "--auto-clan-games"));
     runner.start_farming_with_tactics(
         entry,
         strategy,
@@ -285,6 +286,7 @@ fn battle(assets: &Path, args: &[String], preferred: Option<&str>) -> Result<(),
     let deadline = Instant::now() + Duration::from_secs_f64(minutes * 60.0);
     let mut total = 0usize;
     let mut starts = 0usize;
+    let mut last_clan_update = 0;
     let mut last: Option<(String, String)> = None;
     let mut repeat = 0usize;
 
@@ -312,6 +314,12 @@ fn battle(assets: &Path, args: &[String], preferred: Option<&str>) -> Result<(),
             last = Some(key);
             repeat = 0;
             print_event(&event);
+            if event.kind == "action" && event.node.starts_with("ClanGames") {
+                if let Some(status) = runner.clan_games_status().filter(|s| s.updated_at != last_clan_update) {
+                    last_clan_update = status.updated_at;
+                    println!("    部落竞赛 {}", status.message);
+                }
+            }
             if event.kind == "action"
                 && event.hit
                 && !event.error

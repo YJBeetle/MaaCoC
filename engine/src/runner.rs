@@ -33,6 +33,7 @@ pub struct Runner {
     bus: EventBus,
     pub label: String,
     army_read: crate::army::ReadResult,
+    clan: crate::clan_auto::Automation,
     storage_capacity: crate::storage::CapacityCache,
     loot_reading: crate::loot::LootReading,
     placement: crate::adaptive::Latest,
@@ -374,6 +375,7 @@ impl Runner {
         placement: crate::adaptive::Latest,
     ) -> Self {
         let army_read = crate::army::register_reader(&resource).expect("注册军队读取识别");
+        let clan = crate::clan_auto::Automation::register(&resource).expect("注册部落竞赛识别");
         let tasker = Tasker::new().expect("创建 Tasker 失败");
         let _ = tasker.bind_resource(&resource);
         if let Some(ctrl) = &controller {
@@ -391,6 +393,7 @@ impl Runner {
             bus,
             label,
             army_read,
+            clan,
             loot_reading,
             placement,
             storage_capacity,
@@ -499,6 +502,15 @@ impl Runner {
         crate::clan_games::read(&png, include_icons)
     }
 
+    /// Applies only to the next farming task, never to the read-only command.
+    pub fn set_auto_clan_games(&mut self, enabled: bool) {
+        self.clan.enabled = enabled;
+    }
+
+    pub fn clan_games_status(&self) -> Option<crate::clan_auto::Status> {
+        self.clan.status()
+    }
+
     pub fn start_with_strategy(&mut self, entry: &str, strategy: crate::Strategy) -> Result<()> {
         self.start_farming(entry, strategy, true)
     }
@@ -534,6 +546,7 @@ impl Runner {
         self.ensure_idle()?;
         loot.validate()?;
         let mut pipeline = strategy.farming_pipeline(stop_when_full, loot, tactics)?;
+        self.clan.prepare(&self.resource, &mut pipeline, stop_when_full)?;
         self.storage_capacity.reset();
         *self.loot_reading.lock().unwrap() = None;
         *self.placement.lock().unwrap() = None;
@@ -1186,3 +1199,7 @@ if [ "$1" = "-s" ]; then echo "{state}"; fi
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "clan_auto_tests.rs"]
+mod clan_auto_tests;

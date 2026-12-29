@@ -45,7 +45,7 @@ fn catalog() -> crate::Result<Vec<Task>> {
     Ok(catalog.tasks)
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Challenge {
     pub slot: usize,
@@ -59,7 +59,7 @@ pub struct Challenge {
     pub icon: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub read_at: u64,
@@ -132,6 +132,11 @@ pub fn read(png: &[u8], include_icons: bool) -> crate::Result<Report> {
         return Err("竞赛截图尺寸或颜色格式异常".into());
     }
     let frame = image.raw_data().ok_or("无法读取竞赛截图")?;
+    Ok(inspect(frame, include_icons)?.0)
+}
+
+/// Keep coordinates private and tied to the exact frame that yielded the report.
+pub(crate) fn inspect(frame: &[u8], include_icons: bool) -> crate::Result<(Report, Vec<clan_board::Tile>)> {
     let tiles = clan_board::detect(frame).ok_or("未找到完整的挑战卡片，请打开「部落竞赛 → 挑战」并关闭遮挡窗口")?;
     let summary = clan_counters::summary(frame);
     let catalog = catalog()?;
@@ -202,7 +207,7 @@ pub fn read(png: &[u8], include_icons: bool) -> crate::Result<Report> {
     if unknown > 0 {
         note.push_str(&format!("。有 {unknown} 项未识别，已排除"));
     }
-    Ok(Report {
+    let report = Report {
         read_at: SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64,
         remaining_minutes: summary.remaining_minutes,
         personal: summary.personal,
@@ -211,7 +216,8 @@ pub fn read(png: &[u8], include_icons: bool) -> crate::Result<Report> {
         clan_goal: summary.clan_goal,
         tasks,
         note,
-    })
+    };
+    Ok((report, tiles))
 }
 
 #[cfg(test)]
